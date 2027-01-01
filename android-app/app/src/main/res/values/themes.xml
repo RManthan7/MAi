@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.MAi" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/mai_bg</item>
+        <item name="android:statusBarColor">@color/mai_bar</item>
+        <item name="android:navigationBarColor">@color/mai_bar</item>
+    </style>
+</resources>

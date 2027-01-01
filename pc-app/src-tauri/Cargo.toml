@@ -1,0 +1,21 @@
+[package]
+name = "mai-pc"
+version = "1.0.0"
+edition = "2021"
+description = "MAi - Offline JARVIS-style Personal AI Assistant for Windows 11"
+
+[lib]
+name = "mai_pc_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mai-core = { path = "./mai-core" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures-util = "0.3"
+local-ip-address = "0.6"

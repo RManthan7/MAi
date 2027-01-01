@@ -1,0 +1,375 @@
+use futures_util::StreamExt;
+use mai_core::actions::{execute_action, ActionRequest, ActionResult};
+use mai_core::config::AppConfig;
+use mai_core::db::{ChatMessage, Note};
+use mai_core::files::{
+    approved_user_roots, quick_local_summary, read_approved_text_file, search_user_files,
+    FileEntry, FileSummary,
+};
+use mai_core::intent_parser::parse_pc_intent;
+use mai_core::ollama::{ChatTurn, OllamaClient, OllamaModel};
+use mai_core::prompt::build_system_prompt;
+use mai_core::server::start_server;
+use mai_core::MaiState;
+use serde::Serialize;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Serialize)]
+struct RuntimeStatus {
+    cpu_percent: f32,
+    ram_used_mb: u64,
+    ram_total_mb: u64,
+    ram_percent: f32,
+    hostname: String,
+    platform: String,
+    ollama_online: bool,
+    active_model: String,
+    models: Vec<OllamaModel>,
+    server_port: u16,
+    local_ip: String,
+    last_phone_seen: Option<String>,
+    last_phone_ip: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct StreamChunkEvent {
+    request_id: String,
+    delta: String,
+    done: bool,
+    model: String,
+}
+
+#[derive(Serialize)]
+struct ChatSendResult {
+    reply: String,
+    model: String,
+    action_executed: Option<ActionResult>,
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, Arc<MaiState>>) -> AppConfig {
+    state.get_config()
+}
+
+#[tauri::command]
+fn save_config(state: State<'_, Arc<MaiState>>, config: AppConfig) -> Result<AppConfig, String> {
+    state.update_config(config)
+}
+
+#[tauri::command]
+fn regenerate_token(state: State<'_, Arc<MaiState>>) -> Result<AppConfig, String> {
+    state.regenerate_token()
+}
+
+#[tauri::command]
+async fn get_runtime_status(state: State<'_, Arc<MaiState>>) -> Result<RuntimeStatus, String> {
+    let cfg = state.get_config();
+    let stats = {
+        let mut mon = state.monitor.lock().expect("monitor lock poisoned");
+        mon.snapshot()
+    };
+    let (ollama_online, models, active_model) = match state.ollama.list_models().await {
+        Ok(list) => {
+            let best = OllamaClient::pick_best_model(&list, &cfg.active_model);
+            (true, list, best)
+        }
+        Err(_) => (false, Vec::new(), cfg.active_model),
+    };
+    let local_ip = local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let last_phone_seen = state.last_phone_seen.lock().ok().and_then(|g| g.clone());
+    let last_phone_ip = state.last_phone_ip.lock().ok().and_then(|g| g.clone());
+
+    Ok(RuntimeStatus {
+        cpu_percent: stats.cpu_percent,
+        ram_used_mb: stats.ram_used_mb,
+        ram_total_mb: stats.ram_total_mb,
+        ram_percent: stats.ram_percent,
+        hostname: stats.hostname,
+        platform: stats.platform,
+        ollama_online,
+        active_model,
+        models,
+        server_port: cfg.server_port,
+        local_ip,
+        last_phone_seen,
+        last_phone_ip,
+    })
+}
+
+#[tauri::command]
+fn run_pc_action(req: ActionRequest) -> ActionResult {
+    execute_action(&req)
+}
+
+#[tauri::command]
+fn search_files(query: String, extension: Option<String>) -> Vec<FileEntry> {
+    search_user_files(&query, extension.as_deref(), Some(80))
+}
+
+#[tauri::command]
+async fn summarize_file(
+    state: State<'_, Arc<MaiState>>,
+    path: String,
+    use_ollama: bool,
+) -> Result<FileSummary, String> {
+    let roots = approved_user_roots();
+    let (name, content) = read_approved_text_file(&path, &roots)?;
+    let mut base = quick_local_summary(&name, &path, &content);
+
+    if use_ollama {
+        let cfg = state.get_config();
+        if let Ok(models) = state.ollama.list_models().await {
+            let model = OllamaClient::pick_best_model(&models, &cfg.active_model);
+            if !model.is_empty() {
+                let excerpt: String = content.chars().take(3500).collect();
+                let turns = vec![
+                    ChatTurn {
+                        role: "system".to_string(),
+                        content: "Summarize the file concisely in bullet points using the user's preferred style. Stay factual.".to_string(),
+                    },
+                    ChatTurn {
+                        role: "user".to_string(),
+                        content: format!("File: {name}\n\n{excerpt}"),
+                    },
+                ];
+                if let Ok(ai_summary) = state.ollama.chat(&model, turns).await {
+                    if !ai_summary.is_empty() {
+                        base.summary = ai_summary;
+                    }
+                }
+            }
+        }
+    }
+    Ok(base)
+}
+
+#[tauri::command]
+fn list_notes(state: State<'_, Arc<MaiState>>, query: Option<String>) -> Result<Vec<Note>, String> {
+    state.db.list_notes(query.as_deref(), false)
+}
+
+#[tauri::command]
+fn create_note(
+    state: State<'_, Arc<MaiState>>,
+    title: String,
+    content: String,
+    category: String,
+    pinned: bool,
+) -> Result<Note, String> {
+    state.db.create_note(title, content, category, pinned)
+}
+
+#[tauri::command]
+fn update_note(
+    state: State<'_, Arc<MaiState>>,
+    id: String,
+    title: String,
+    content: String,
+    category: String,
+    pinned: bool,
+) -> Result<Note, String> {
+    state.db.update_note(&id, title, content, category, pinned)
+}
+
+#[tauri::command]
+fn delete_note(state: State<'_, Arc<MaiState>>, id: String) -> Result<bool, String> {
+    state.db.delete_note(&id)
+}
+
+#[tauri::command]
+fn list_chat_messages(state: State<'_, Arc<MaiState>>, limit: Option<usize>) -> Result<Vec<ChatMessage>, String> {
+    state.db.list_messages(limit.unwrap_or(60))
+}
+
+#[tauri::command]
+fn clear_chat_messages(state: State<'_, Arc<MaiState>>) -> Result<(), String> {
+    state.db.clear_messages()
+}
+
+#[tauri::command]
+async fn send_chat_stream(
+    app: AppHandle,
+    state: State<'_, Arc<MaiState>>,
+    request_id: String,
+    message: String,
+) -> Result<ChatSendResult, String> {
+    let trimmed = message.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Message cannot be empty.".to_string());
+    }
+    state.db.add_message("user", &trimmed, "local")?;
+
+    // 1. Check fast offline action router first
+    if let Some(intent) = parse_pc_intent(&trimmed) {
+        let res = execute_action(&intent);
+        let reply = if res.needs_confirmation {
+            format!("{} Confirm this action in PC Actions.", res.message)
+        } else if res.ok {
+            format!("Done! {}", res.message)
+        } else {
+            res.message.clone()
+        };
+        state.db.add_message("assistant", &reply, "action")?;
+        let _ = app.emit(
+            "mai-chat-chunk",
+            StreamChunkEvent {
+                request_id,
+                delta: reply.clone(),
+                done: true,
+                model: "local-router".to_string(),
+            },
+        );
+        return Ok(ChatSendResult {
+            reply,
+            model: "local-router".to_string(),
+            action_executed: Some(res),
+        });
+    }
+
+    // 2. Stream response from local Ollama
+    let cfg = state.get_config();
+    let models = state.ollama.list_models().await.map_err(|e| {
+        format!("Ollama is offline ({e}). Start Ollama locally and pull qwen2.5:1.5b or llama3.2:1b.")
+    })?;
+    let model = OllamaClient::pick_best_model(&models, &cfg.active_model);
+    if model.is_empty() {
+        return Err("No Ollama models installed. Run: ollama pull qwen2.5:1.5b".to_string());
+    }
+
+    let recalled = if cfg.memory_enabled {
+        state.db.recall_notes_for_prompt(&trimmed, 5).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let system_prompt = build_system_prompt(
+        cfg.persona,
+        &cfg.custom_system_prompt,
+        cfg.language,
+        cfg.reply_length,
+        &recalled,
+    );
+
+    let history = state.db.list_messages(10).unwrap_or_default();
+    let mut turns = vec![ChatTurn {
+        role: "system".to_string(),
+        content: system_prompt,
+    }];
+    // Skip the message we just inserted at the end to avoid duplicating it
+    let hist_slice = if !history.is_empty() {
+        &history[..history.len() - 1]
+    } else {
+        &[]
+    };
+    for m in hist_slice.iter().rev().take(8).rev() {
+        if m.role == "user" || m.role == "assistant" {
+            turns.push(ChatTurn {
+                role: m.role.clone(),
+                content: m.content.clone(),
+            });
+        }
+    }
+    turns.push(ChatTurn {
+        role: "user".to_string(),
+        content: trimmed,
+    });
+
+    let resp = state.ollama.chat_stream_response(&model, turns).await?;
+    let mut stream = resp.bytes_stream();
+    let mut buffer = String::new();
+    let mut full_reply = String::new();
+
+    while let Some(item) = stream.next().await {
+        let bytes = item.map_err(|e| format!("Stream interrupted: {e}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buffer.find('\n') {
+            let line = buffer[..pos].trim().to_string();
+            buffer = buffer[pos + 1..].to_string();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                let delta = val
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let done = val.get("done").and_then(|d| d.as_bool()).unwrap_or(false);
+                if !delta.is_empty() {
+                    full_reply.push_str(&delta);
+                    let _ = app.emit(
+                        "mai-chat-chunk",
+                        StreamChunkEvent {
+                            request_id: request_id.clone(),
+                            delta,
+                            done,
+                            model: model.clone(),
+                        },
+                    );
+                } else if done {
+                    let _ = app.emit(
+                        "mai-chat-chunk",
+                        StreamChunkEvent {
+                            request_id: request_id.clone(),
+                            delta: String::new(),
+                            done: true,
+                            model: model.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let final_reply = full_reply.trim().to_string();
+    state.db.add_message("assistant", &final_reply, &model)?;
+    Ok(ChatSendResult {
+        reply: final_reply,
+        model,
+        action_executed: None,
+    })
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("Failed to resolve app_data_dir");
+            let state = MaiState::initialize(data_dir).expect("Failed to initialize MAi core");
+            let server_port = state.get_config().server_port;
+            let server_state = Arc::clone(&state);
+
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = start_server(server_state, server_port).await {
+                    eprintln!("[MAi] Local link server error: {err}");
+                }
+            });
+
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            regenerate_token,
+            get_runtime_status,
+            run_pc_action,
+            search_files,
+            summarize_file,
+            list_notes,
+            create_note,
+            update_note,
+            delete_note,
+            list_chat_messages,
+            clear_chat_messages,
+            send_chat_stream,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MAi PC application");
+}

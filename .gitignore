@@ -1,0 +1,40 @@
+# Dependencies & Build Outputs
+node_modules/
+pc-app/dist/
+pc-app/src-tauri/target/
+pc-app/src-tauri/mai-core/target/
+pc-app/src-tauri/gen/
+
+# Android / Gradle
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/*.iml
+android-app/.idea/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Local Model Weights (NEVER commit large models)
+*.gguf
+*.bin
+*.safetensors
+*.onnx
+
+# Local App Data / Secrets / Tokens
+.env
+.env.*
+mai_token.txt
+*.db
+*.sqlite
+*.sqlite3
+
+# OS Files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log

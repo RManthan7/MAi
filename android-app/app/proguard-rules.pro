@@ -1,0 +1,2 @@
+-keep class com.mai.assistant.engine.** { *; }
+-dontwarn org.slf4j.**

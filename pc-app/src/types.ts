@@ -1,0 +1,98 @@
+export type Persona = "friendly_girl" | "jarvis" | "professional" | "teacher";
+export type Language = "hinglish" | "hindi" | "english";
+export type ReplyLength = "short" | "balanced" | "detailed";
+
+export type NavTab = "chat" | "actions" | "files" | "notes" | "brain";
+
+export interface AppConfig {
+  persona: Persona;
+  custom_system_prompt: string;
+  language: Language;
+  reply_length: ReplyLength;
+  memory_enabled: boolean;
+  ollama_url: string;
+  active_model: string;
+  server_port: number;
+  auth_token: string;
+}
+
+export interface OllamaModel {
+  name: string;
+  size_bytes: number;
+  parameter_size: string;
+}
+
+export interface RuntimeStatus {
+  cpu_percent: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  ram_percent: number;
+  hostname: string;
+  platform: string;
+  ollama_online: boolean;
+  active_model: string;
+  models: OllamaModel[];
+  server_port: number;
+  local_ip: string;
+  last_phone_seen: string | null;
+  last_phone_ip: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  source: string;
+  created_at: number;
+}
+
+export interface StreamChunkEvent {
+  request_id: string;
+  delta: string;
+  done: boolean;
+  model: string;
+}
+
+export interface ActionRequest {
+  action: string;
+  target: string;
+  confirmed: boolean;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  action: string;
+  target: string;
+  message: string;
+  needs_confirmation?: boolean;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  content: string;
+  category: string;
+  pinned: boolean;
+  created_at: number;
+  updated_at: number;
+  deleted?: boolean;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  folder: string;
+  extension: string;
+  size_bytes: number;
+  modified_ms: number;
+  readable_text: boolean;
+}
+
+export interface FileSummary {
+  path: string;
+  name: string;
+  char_count: number;
+  line_count: number;
+  summary: string;
+  preview: string;
+}
