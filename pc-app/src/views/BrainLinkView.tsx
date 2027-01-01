@@ -1,7 +1,8 @@
-import { AlertCircle, CheckCircle2, Copy, RefreshCw, Save } from "lucide-react";
+import { AlertCircle, CheckCircle2, Copy, Database, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { maiApi } from "../api";
-import type { AppConfig, Language, Persona, ReplyLength, RuntimeStatus } from "../types";
+import { ConfirmModal } from "../components/ConfirmModal";
+import type { AppConfig, Language, MemoryHit, MemoryStats, Persona, ReplyLength, RuntimeStatus } from "../types";
 
 interface BrainLinkViewProps {
   config: AppConfig | null;
@@ -28,10 +29,31 @@ export function BrainLinkView({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [memQuery, setMemQuery] = useState("");
+  const [memHits, setMemHits] = useState<MemoryHit[]>([]);
+  const [memStats, setMemStats] = useState<MemoryStats | null>(null);
+  const [confirmClearMem, setConfirmClearMem] = useState(false);
 
   useEffect(() => {
     setDraft(config);
   }, [config]);
+
+  const loadMemories = async (q = memQuery) => {
+    try {
+      const [stats, hits] = await Promise.all([
+        maiApi.getMemoryStats(),
+        maiApi.searchMemories(q, 15),
+      ]);
+      setMemStats(stats);
+      setMemHits(hits);
+    } catch {
+      // Ignore outside Tauri
+    }
+  };
+
+  useEffect(() => {
+    loadMemories("");
+  }, []);
 
   if (!draft) {
     return (
@@ -257,6 +279,80 @@ export function BrainLinkView({
           </div>
         </div>
       </div>
+
+      <div className="panel-card" style={{ marginTop: 16 }}>
+        <div className="panel-heading">
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Database size={14} />
+            Memory Inspector ({memStats?.fts_engine ?? "SQLite FTS5"})
+          </span>
+          <button type="button" className="btn danger" onClick={() => setConfirmClearMem(true)}>
+            <Trash2 size={13} />
+            Clear Chat Memories
+          </button>
+        </div>
+        <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+          {memStats
+            ? `${memStats.conversation_count} chats • ${memStats.message_count} messages • ${memStats.note_count} notes • ${memStats.indexed_count} indexed entries`
+            : "Loading index stats…"}
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            className="input"
+            placeholder="Search every word from past chats & notes…"
+            value={memQuery}
+            onChange={(e) => setMemQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && loadMemories(memQuery)}
+          />
+          <button type="button" className="btn primary" onClick={() => loadMemories(memQuery)}>
+            <Search size={14} />
+            Search
+          </button>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
+          {memHits.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>No matching indexed memories found.</div>
+          ) : (
+            memHits.map((h) => (
+              <div
+                key={`${h.entity_type}-${h.entity_id}`}
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  background: "#0b1012",
+                  border: "1px solid var(--border)",
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", color: "var(--cyan)", fontSize: 11 }}>
+                  <span>{h.entity_type.toUpperCase()} • {h.title}</span>
+                  <span>{new Date(h.created_at).toLocaleString()}</span>
+                </div>
+                <div style={{ color: "var(--text)", marginTop: 3 }}>{h.content}</div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {confirmClearMem && (
+        <ConfirmModal
+          title="Clear indexed chat memories?"
+          description="This deletes all saved chat conversations and FTS5 message index entries on this PC (saved Notes remain intact)."
+          confirmLabel="Clear"
+          onCancel={() => setConfirmClearMem(false)}
+          onConfirm={async () => {
+            setConfirmClearMem(false);
+            try {
+              await maiApi.clearChatMessages();
+              setSavedNotice("Cleared all chat history and indexed chat memories.");
+              await loadMemories("");
+            } catch (e) {
+              setError(e instanceof Error ? e.message : String(e));
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

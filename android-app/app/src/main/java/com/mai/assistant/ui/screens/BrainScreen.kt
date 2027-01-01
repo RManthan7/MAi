@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -40,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import com.mai.assistant.data.AppLanguage
 import com.mai.assistant.data.ComputeMode
 import com.mai.assistant.data.MaiSettings
+import com.mai.assistant.data.MemoryHit
+import com.mai.assistant.data.MemoryStats
 import com.mai.assistant.data.ModelDownloadState
 import com.mai.assistant.data.PcHealth
 import com.mai.assistant.data.Persona
@@ -51,6 +54,9 @@ import com.mai.assistant.ui.components.MaiCard
 import com.mai.assistant.ui.components.SectionLabel
 import com.mai.assistant.ui.components.bounceClick
 import com.mai.assistant.ui.theme.MaiColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -59,6 +65,10 @@ fun BrainScreen(
     pcHealth: PcHealth,
     isNativeGgufReady: Boolean,
     downloadState: ModelDownloadState,
+    memoryStats: MemoryStats,
+    memoryHits: List<MemoryHit>,
+    onSearchMemory: (String) -> Unit,
+    onClearChatMemories: () -> Unit,
     onSave: (MaiSettings) -> Unit,
     onPickGguf: (Uri) -> Unit,
     onClearGguf: () -> Unit,
@@ -67,6 +77,8 @@ fun BrainScreen(
     onTestPc: () -> Unit,
 ) {
     var draft by remember(settings) { mutableStateOf(settings) }
+    var memQuery by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
 
     val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -315,6 +327,94 @@ fun BrainScreen(
                 }
             }
         }
+
+        item { SectionLabel("Memory Inspector (${memoryStats.ftsEngine})") }
+        item {
+            MaiCard {
+                Text(
+                    "${memoryStats.conversationCount} chats • ${memoryStats.messageCount} messages • ${memoryStats.noteCount} notes • ${memoryStats.indexedCount} indexed",
+                    color = MaiColors.TextMuted,
+                    fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = memQuery,
+                        onValueChange = {
+                            memQuery = it
+                            onSearchMemory(it)
+                        },
+                        label = { Text("Search word-by-word recall…") },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { confirmClear = true }) {
+                        Text("Clear", color = MaiColors.Danger, fontSize = 12.sp)
+                    }
+                }
+                val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+                if (memoryHits.isEmpty()) {
+                    Text("No indexed memories match yet.", color = MaiColors.TextMuted, fontSize = 12.sp)
+                } else {
+                    memoryHits.take(10).forEach { hit ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaiColors.Bar)
+                                .border(1.dp, MaiColors.Border, RoundedCornerShape(8.dp))
+                                .padding(9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "${hit.entityType.uppercase()} • ${hit.title} • ${fmt.format(Date(hit.createdAt))}",
+                                color = MaiColors.Cyan,
+                                fontSize = 10.5.sp,
+                            )
+                            Text(hit.content.take(200), color = MaiColors.TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        item { SectionLabel("Privacy & Optional Permissions") }
+        item {
+            MaiCard {
+                Text(
+                    "MAi uses minimal permissions (no SMS, no Call Log, no Notification Listener, no QUERY_ALL_PACKAGES, and no CAMERA permission for flashlight). The optional Accessibility Service is never enabled automatically — enable it manually only if you want hands-free UI tap/scroll/back/home automation.",
+                    color = MaiColors.TextMuted,
+                    fontSize = 11.5.sp,
+                )
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = MaiColors.Card,
+            title = { Text("Clear indexed chat memories?", color = MaiColors.TextPrimary) },
+            text = {
+                Text(
+                    "Deletes all saved chat conversations and message index entries on this phone. Saved Notes remain intact.",
+                    color = MaiColors.TextMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    onClearChatMemories()
+                }) {
+                    Text("Clear", color = MaiColors.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text("Cancel", color = MaiColors.TextMuted)
+                }
+            },
+        )
     }
 }
 

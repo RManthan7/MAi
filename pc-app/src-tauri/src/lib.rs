@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use mai_core::actions::{capture_screenshot, execute_action_with_dir, ActionRequest, ActionResult};
 use mai_core::config::AppConfig;
-use mai_core::db::{ChatMessage, Note};
+use mai_core::db::{ChatMessage, Conversation, MemoryHit, MemoryStats, Note};
 use mai_core::file_share::{
     delete_shared_file, list_shared_files, share_local_pc_file, shared_dir, SharedFileInfo,
 };
@@ -229,8 +229,47 @@ fn delete_note(state: State<'_, Arc<MaiState>>, id: String) -> Result<bool, Stri
 }
 
 #[tauri::command]
-fn list_chat_messages(state: State<'_, Arc<MaiState>>, limit: Option<usize>) -> Result<Vec<ChatMessage>, String> {
-    state.db.list_messages(limit.unwrap_or(60))
+fn list_conversations(state: State<'_, Arc<MaiState>>, query: Option<String>) -> Result<Vec<Conversation>, String> {
+    state.db.list_conversations(query.as_deref())
+}
+
+#[tauri::command]
+fn create_conversation(state: State<'_, Arc<MaiState>>, title: Option<String>) -> Result<Conversation, String> {
+    state.db.create_conversation(title.as_deref())
+}
+
+#[tauri::command]
+fn rename_conversation(state: State<'_, Arc<MaiState>>, id: String, title: String) -> Result<bool, String> {
+    state.db.rename_conversation(&id, &title)
+}
+
+#[tauri::command]
+fn pin_conversation(state: State<'_, Arc<MaiState>>, id: String, pinned: bool) -> Result<bool, String> {
+    state.db.pin_conversation(&id, pinned)
+}
+
+#[tauri::command]
+fn delete_conversation(state: State<'_, Arc<MaiState>>, id: String) -> Result<bool, String> {
+    state.db.delete_conversation(&id)
+}
+
+#[tauri::command]
+fn search_memories(state: State<'_, Arc<MaiState>>, query: String, limit: Option<usize>) -> Result<Vec<MemoryHit>, String> {
+    state.db.search_memories(&query, limit.unwrap_or(25))
+}
+
+#[tauri::command]
+fn get_memory_stats(state: State<'_, Arc<MaiState>>) -> MemoryStats {
+    state.db.memory_stats()
+}
+
+#[tauri::command]
+fn list_chat_messages(
+    state: State<'_, Arc<MaiState>>,
+    conversation_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ChatMessage>, String> {
+    state.db.list_messages_in_conversation(conversation_id.as_deref(), limit.unwrap_or(100))
 }
 
 #[tauri::command]
@@ -249,13 +288,15 @@ async fn send_chat_stream(
     state: State<'_, Arc<MaiState>>,
     request_id: String,
     message: String,
+    conversation_id: Option<String>,
     web_search_enabled: Option<bool>,
 ) -> Result<ChatSendResult, String> {
     let trimmed = message.trim().to_string();
     if trimmed.is_empty() {
         return Err("Message cannot be empty.".to_string());
     }
-    state.db.add_message("user", &trimmed, "local")?;
+    let conv_id = state.db.ensure_conversation(conversation_id.as_deref())?;
+    state.db.add_message_in_conversation(&conv_id, "user", &trimmed, "local", "[]")?;
     let cfg = state.get_config();
 
     // 1. Check fast offline chained action router first
@@ -277,7 +318,7 @@ async fn send_chat_stream(
             }
         }
         let reply = msgs.join(" ");
-        state.db.add_message("assistant", &reply, "action")?;
+        state.db.add_message_in_conversation(&conv_id, "assistant", &reply, "action", "[]")?;
         let _ = app.emit(
             "mai-chat-chunk",
             StreamChunkEvent {
@@ -297,7 +338,7 @@ async fn send_chat_stream(
 
     // 2. Instant persona-aware greeting even without Ollama running
     if let Some(greeting) = match_instant_greeting(&trimmed, cfg.persona, cfg.language) {
-        state.db.add_message("assistant", &greeting, "instant-persona")?;
+        state.db.add_message_in_conversation(&conv_id, "assistant", &greeting, "instant-persona", "[]")?;
         let _ = app.emit(
             "mai-chat-chunk",
             StreamChunkEvent {
@@ -330,7 +371,8 @@ async fn send_chat_stream(
         Err(e) => {
             if let Some(wl) = web_lookup_res {
                 let reply = format!("Live web results for \"{}\":\n{}", wl.query, wl.summary);
-                state.db.add_message("assistant", &reply, "web-lookup")?;
+                let srcs_json = serde_json::to_string(&wl.sources).unwrap_or_else(|_| "[]".into());
+                state.db.add_message_in_conversation(&conv_id, "assistant", &reply, "web-lookup", &srcs_json)?;
                 let _ = app.emit(
                     "mai-chat-chunk",
                     StreamChunkEvent {
@@ -356,7 +398,8 @@ async fn send_chat_stream(
     if model.is_empty() {
         if let Some(wl) = web_lookup_res {
             let reply = format!("Live web results for \"{}\":\n{}", wl.query, wl.summary);
-            state.db.add_message("assistant", &reply, "web-lookup")?;
+            let srcs_json = serde_json::to_string(&wl.sources).unwrap_or_else(|_| "[]".into());
+            state.db.add_message_in_conversation(&conv_id, "assistant", &reply, "web-lookup", &srcs_json)?;
             return Ok(ChatSendResult {
                 reply,
                 model: "web-lookup".to_string(),
@@ -380,6 +423,9 @@ async fn send_chat_stream(
         cfg.reply_length,
         &recalled,
     );
+    if cfg.memory_enabled {
+        system_prompt.push_str(&state.db.recall_for_prompt(&trimmed, Some(&conv_id), 5));
+    }
     let sources = if let Some(ref wl) = web_lookup_res {
         system_prompt.push_str(&format_web_context_for_llm(wl));
         wl.sources.clone()
@@ -387,7 +433,7 @@ async fn send_chat_stream(
         Vec::new()
     };
 
-    let history = state.db.list_messages(10).unwrap_or_default();
+    let history = state.db.list_messages_in_conversation(Some(&conv_id), 10).unwrap_or_default();
     let mut turns = vec![ChatTurn {
         role: "system".to_string(),
         content: system_prompt,
@@ -459,7 +505,8 @@ async fn send_chat_stream(
     }
 
     let final_reply = full_reply.trim().to_string();
-    state.db.add_message("assistant", &final_reply, &model)?;
+    let srcs_json = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".into());
+    state.db.add_message_in_conversation(&conv_id, "assistant", &final_reply, &model, &srcs_json)?;
     Ok(ChatSendResult {
         reply: final_reply,
         model,
@@ -507,6 +554,13 @@ pub fn run() {
             create_note,
             update_note,
             delete_note,
+            list_conversations,
+            create_conversation,
+            rename_conversation,
+            pin_conversation,
+            delete_conversation,
+            search_memories,
+            get_memory_stats,
             list_chat_messages,
             clear_chat_messages,
             send_chat_stream,

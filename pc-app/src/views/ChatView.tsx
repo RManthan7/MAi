@@ -12,6 +12,8 @@ interface ChatViewProps {
   tauriAvailable: boolean;
   webSearchEnabled: boolean;
   onToggleWebSearch: () => void;
+  conversationId: string | null;
+  onConversationActivity: () => void;
 }
 
 const QUICK_CHIPS = [
@@ -29,6 +31,8 @@ export function ChatView({
   tauriAvailable,
   webSearchEnabled,
   onToggleWebSearch,
+  conversationId,
+  onConversationActivity,
 }: ChatViewProps) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -92,7 +96,7 @@ export function ChatView({
     setStreamingModel("");
 
     try {
-      const res = await maiApi.sendChatStream(reqId, text, webSearchEnabled);
+      const res = await maiApi.sendChatStream(reqId, text, conversationId ?? undefined, webSearchEnabled);
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
         role: "assistant",
@@ -102,6 +106,7 @@ export function ChatView({
         sources: res.sources ?? [],
       };
       onMessagesChange([...nextList, assistantMsg]);
+      onConversationActivity();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

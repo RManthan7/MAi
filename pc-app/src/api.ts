@@ -5,10 +5,13 @@ import type {
   ActionResult,
   AppConfig,
   ChatMessage,
+  Conversation,
   FileEntry,
   FileSummary,
   ImageEngineStatus,
   ImageGenResult,
+  MemoryHit,
+  MemoryStats,
   Note,
   RuntimeStatus,
   SharedFileInfo,
@@ -108,9 +111,40 @@ export const maiApi = {
     requireTauri();
     return invoke<boolean>("delete_note", { id });
   },
-  listChatMessages: async (limit = 60): Promise<ChatMessage[]> => {
+  listConversations: async (query?: string): Promise<Conversation[]> => {
     requireTauri();
-    return invoke<ChatMessage[]>("list_chat_messages", { limit });
+    return invoke<Conversation[]>("list_conversations", { query: query?.trim() || null });
+  },
+  createConversation: async (title?: string): Promise<Conversation> => {
+    requireTauri();
+    return invoke<Conversation>("create_conversation", { title: title?.trim() || null });
+  },
+  renameConversation: async (id: string, title: string): Promise<boolean> => {
+    requireTauri();
+    return invoke<boolean>("rename_conversation", { id, title });
+  },
+  pinConversation: async (id: string, pinned: boolean): Promise<boolean> => {
+    requireTauri();
+    return invoke<boolean>("pin_conversation", { id, pinned });
+  },
+  deleteConversation: async (id: string): Promise<boolean> => {
+    requireTauri();
+    return invoke<boolean>("delete_conversation", { id });
+  },
+  searchMemories: async (query: string, limit = 25): Promise<MemoryHit[]> => {
+    requireTauri();
+    return invoke<MemoryHit[]>("search_memories", { query, limit });
+  },
+  getMemoryStats: async (): Promise<MemoryStats> => {
+    requireTauri();
+    return invoke<MemoryStats>("get_memory_stats");
+  },
+  listChatMessages: async (conversationId?: string, limit = 100): Promise<ChatMessage[]> => {
+    requireTauri();
+    return invoke<ChatMessage[]>("list_chat_messages", {
+      conversationId: conversationId || null,
+      limit,
+    });
   },
   clearChatMessages: async (): Promise<void> => {
     requireTauri();
@@ -119,10 +153,16 @@ export const maiApi = {
   sendChatStream: async (
     requestId: string,
     message: string,
+    conversationId?: string,
     webSearchEnabled?: boolean
   ): Promise<{ reply: string; model: string; action_executed: ActionResult | null; sources?: WebSource[] }> => {
     requireTauri();
-    return invoke("send_chat_stream", { requestId, message, webSearchEnabled });
+    return invoke("send_chat_stream", {
+      requestId,
+      message,
+      conversationId: conversationId || null,
+      webSearchEnabled,
+    });
   },
   onChatChunk: async (cb: (event: StreamChunkEvent) => void): Promise<UnlistenFn> => {
     if (!isTauriRuntime()) return () => {};

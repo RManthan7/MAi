@@ -13,8 +13,11 @@ import com.mai.assistant.data.ActionOutcome
 import com.mai.assistant.data.AppTab
 import com.mai.assistant.data.ChatEntry
 import com.mai.assistant.data.ComputeMode
+import com.mai.assistant.data.ConversationItem
 import com.mai.assistant.data.ImageEngineStatus
 import com.mai.assistant.data.MaiSettings
+import com.mai.assistant.data.MemoryHit
+import com.mai.assistant.data.MemoryStats
 import com.mai.assistant.data.ModelDownloadState
 import com.mai.assistant.data.NoteItem
 import com.mai.assistant.data.OrbState
@@ -23,6 +26,7 @@ import com.mai.assistant.data.PromptBuilder
 import com.mai.assistant.data.RecommendedModel
 import com.mai.assistant.data.SharedFileItem
 import com.mai.assistant.data.TransferProgress
+import com.mai.assistant.data.WebSource
 import com.mai.assistant.engine.GgufLocalRunner
 import com.mai.assistant.engine.LocalModelManager
 import com.mai.assistant.engine.ModelDownloader
@@ -46,8 +50,21 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
     private val _settings = MutableStateFlow(store.load())
     val settings: StateFlow<MaiSettings> = _settings.asStateFlow()
 
-    private val _messages = MutableStateFlow(db.listMessages(60))
+    private val _conversations = MutableStateFlow(db.listConversations())
+    val conversations: StateFlow<List<ConversationItem>> = _conversations.asStateFlow()
+
+    private val initialConvId: String = _conversations.value.firstOrNull()?.id ?: db.createConversation().id
+    private val _activeConversationId = MutableStateFlow(initialConvId)
+    val activeConversationId: StateFlow<String> = _activeConversationId.asStateFlow()
+
+    private val _messages = MutableStateFlow(db.listMessages(100, initialConvId))
     val messages: StateFlow<List<ChatEntry>> = _messages.asStateFlow()
+
+    private val _memoryStats = MutableStateFlow(db.memoryStats())
+    val memoryStats: StateFlow<MemoryStats> = _memoryStats.asStateFlow()
+
+    private val _memoryHits = MutableStateFlow(db.searchMemories("", 20))
+    val memoryHits: StateFlow<List<MemoryHit>> = _memoryHits.asStateFlow()
 
     private val _notes = MutableStateFlow(db.listNotes())
     val notes: StateFlow<List<NoteItem>> = _notes.asStateFlow()
@@ -102,6 +119,7 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        _conversations.value = db.listConversations()
         refreshPcHealth()
     }
 
@@ -203,13 +221,73 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
         _statusBanner.value = if (next.webSearchEnabled) "Web Search ON (zero API key)" else "Web Search OFF (100% offline)"
     }
 
+    fun refreshConversations(query: String = "") {
+        _conversations.value = db.listConversations(query)
+        _memoryStats.value = db.memoryStats()
+    }
+
+    fun startNewChat() {
+        val conv = db.createConversation()
+        _activeConversationId.value = conv.id
+        _messages.value = emptyList()
+        _activeTab.value = AppTab.CHAT
+        refreshConversations()
+    }
+
+    fun openConversation(convId: String) {
+        _activeConversationId.value = convId
+        _messages.value = db.listMessages(100, convId)
+        _activeTab.value = AppTab.CHAT
+    }
+
+    fun renameConversation(id: String, title: String) {
+        db.renameConversation(id, title)
+        refreshConversations()
+    }
+
+    fun pinConversation(id: String, pinned: Boolean) {
+        db.pinConversation(id, pinned)
+        refreshConversations()
+    }
+
+    fun deleteConversation(id: String) {
+        db.deleteConversation(id)
+        val remaining = db.listConversations()
+        _conversations.value = remaining
+        if (_activeConversationId.value == id) {
+            if (remaining.isNotEmpty()) {
+                openConversation(remaining.first().id)
+            } else {
+                startNewChat()
+            }
+        }
+        refreshMemories("")
+    }
+
+    fun refreshMemories(query: String = "") {
+        _memoryStats.value = db.memoryStats()
+        _memoryHits.value = db.searchMemories(query, 20)
+    }
+
+    fun clearAllChatMemories() {
+        db.clearMessages()
+        val fresh = db.createConversation()
+        _activeConversationId.value = fresh.id
+        _messages.value = emptyList()
+        refreshConversations()
+        refreshMemories("")
+        _statusBanner.value = "Cleared all chat history and indexed chat memories (Notes preserved)."
+    }
+
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         _statusBanner.value = null
 
-        val userEntry = db.addMessage("user", text, "local")
+        val convId = _activeConversationId.value
+        val userEntry = db.addMessage("user", text, "local", conversationId = convId)
         _messages.value = _messages.value + userEntry
+        refreshConversations()
 
         val cfg = _settings.value
 
@@ -232,12 +310,17 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // 3. Optional zero-API-key live web lookup + PC Ollama / On-Device GGUF / clean card fallback
+        // 3. Optional zero-API-key live web lookup + FTS5 word-by-word recall + PC Ollama / GGUF
         viewModelScope.launch {
             _orbState.value = OrbState.THINKING
             val history = _messages.value.dropLast(1)
             val recalled = if (cfg.memoryEnabled) db.recallNotesForPrompt(text, 5) else emptyList()
             var systemPrompt = PromptBuilder.buildSystemPrompt(cfg, recalled)
+
+            // Inject exact word-by-word quotes from past SQLite FTS5 conversations/notes
+            if (cfg.memoryEnabled) {
+                systemPrompt += db.recallForPrompt(text, excludeConvId = convId, limit = 5)
+            }
 
             val webLookup = if (cfg.webSearchEnabled && com.mai.assistant.engine.WebSearchClient.needsWebSearch(text)) {
                 val res = com.mai.assistant.engine.WebSearchClient.lookup(text)
@@ -270,7 +353,6 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
                 val srcs = response.sources.ifEmpty { webLookup?.sources ?: emptyList() }
                 appendAssistant(response.reply, response.source, srcs)
             } else if (webLookup != null) {
-                // No local model loaded yet — show clean summarized live web result card directly!
                 appendAssistant(
                     "Live web results for \"${webLookup.query}\":\n${webLookup.summary}",
                     "web-lookup",
@@ -286,11 +368,12 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
     private fun appendAssistant(
         content: String,
         source: String,
-        sources: List<com.mai.assistant.data.WebSource> = emptyList(),
+        sources: List<WebSource> = emptyList(),
     ) {
-        val persisted = db.addMessage("assistant", content, source)
-        val withSources = if (sources.isNotEmpty()) persisted.copy(sources = sources) else persisted
-        _messages.value = _messages.value + withSources
+        val convId = _activeConversationId.value
+        val persisted = db.addMessage("assistant", content, source, conversationId = convId, sources = sources)
+        _messages.value = _messages.value + persisted
+        refreshConversations()
         if (_settings.value.voiceReplyEnabled) {
             autoListenPending = _settings.value.autoListenAfterReply
             voice.speak(content, _settings.value.language.speechLocale)
@@ -298,8 +381,8 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearChat() {
-        db.clearMessages()
-        _messages.value = emptyList()
+        val cur = _activeConversationId.value
+        deleteConversation(cur)
     }
 
     suspend fun executeMobileCommand(cmd: MobileCommand): ActionOutcome {

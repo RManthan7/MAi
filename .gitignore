@@ -16,6 +16,7 @@ android-app/.idea/
 *.aab
 *.jks
 *.keystore
+!android-app/app/mai-debug.keystore
 
 # Local Model Weights (NEVER commit large models)
 *.gguf

@@ -70,8 +70,36 @@ export interface ImageGenResult {
   message: string;
 }
 
+export interface Conversation {
+  id: string;
+  title: string;
+  pinned: boolean;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
+  last_preview: string;
+}
+
+export interface MemoryHit {
+  entity_type: string;
+  entity_id: string;
+  conversation_id: string;
+  title: string;
+  content: string;
+  created_at: number;
+}
+
+export interface MemoryStats {
+  fts_engine: string;
+  conversation_count: number;
+  message_count: number;
+  note_count: number;
+  indexed_count: number;
+}
+
 export interface ChatMessage {
   id: string;
+  conversation_id?: string;
   role: "user" | "assistant" | "system";
   content: string;
   source: string;

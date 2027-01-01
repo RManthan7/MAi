@@ -86,6 +86,33 @@ data class NoteItem(
     val deleted: Boolean = false,
 )
 
+data class ConversationItem(
+    val id: String,
+    val title: String,
+    val pinned: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val messageCount: Int = 0,
+    val lastPreview: String = "",
+)
+
+data class MemoryHit(
+    val entityType: String, // "message" | "note"
+    val entityId: String,
+    val conversationId: String,
+    val title: String,
+    val content: String,
+    val createdAt: Long,
+)
+
+data class MemoryStats(
+    val ftsEngine: String,
+    val conversationCount: Int,
+    val messageCount: Int,
+    val noteCount: Int,
+    val indexedCount: Int,
+)
+
 data class ChatEntry(
     val id: String,
     val role: String,
@@ -93,6 +120,7 @@ data class ChatEntry(
     val source: String = "local",
     val createdAt: Long = System.currentTimeMillis(),
     val sources: List<WebSource> = emptyList(),
+    val conversationId: String = "default",
 )
 
 data class PcHealth(

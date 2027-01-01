@@ -413,6 +413,9 @@ async fn chat_handler(
         payload.reply_length.unwrap_or(cfg.reply_length),
         &recalled,
     );
+    if memory_on {
+        system_prompt.push_str(&state.db.recall_for_prompt(&user_msg, None, 5));
+    }
     let sources = if let Some(ref wl) = web_lookup {
         system_prompt.push_str(&format_web_context_for_llm(wl));
         wl.sources.clone()
@@ -978,5 +981,35 @@ mod tests {
         assert_eq!(parsed[0].url, "https://example.com/post");
         assert_eq!(parsed[0].title, "Example Post");
         assert!(parsed[0].snippet.contains("Fresh snippet"));
+    }
+
+    #[test]
+    fn conversations_and_fts5_word_by_word_recall() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let c1 = db.create_conversation(None).unwrap();
+        db.add_message_in_conversation(&c1.id, "user", "My secret project codename is ArcReactor77", "local", "[]").unwrap();
+        db.add_message_in_conversation(&c1.id, "assistant", "Got it, saved ArcReactor77!", "local", "[]").unwrap();
+
+        let convs = db.list_conversations(None).unwrap();
+        assert_eq!(convs.len(), 1);
+        assert!(convs[0].title.contains("My secret project"));
+
+        let c2 = db.create_conversation(None).unwrap();
+        let hits = db.search_memories("ArcReactor77", 5).unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().any(|h| h.content.contains("ArcReactor77")));
+
+        let recall = db.recall_for_prompt("What was my codename ArcReactor77?", Some(&c2.id), 4);
+        assert!(recall.contains("ArcReactor77"));
+
+        assert!(db.rename_conversation(&c1.id, "Arc Reactor Notes").unwrap());
+        assert!(db.pin_conversation(&c1.id, true).unwrap());
+        let stats = db.memory_stats();
+        assert_eq!(stats.fts_engine, "SQLite FTS5");
+        assert_eq!(stats.conversation_count, 2);
+        assert_eq!(stats.message_count, 2);
+
+        assert!(db.delete_conversation(&c1.id).unwrap());
+        assert_eq!(db.search_memories("ArcReactor77", 5).unwrap().len(), 0);
     }
 }
