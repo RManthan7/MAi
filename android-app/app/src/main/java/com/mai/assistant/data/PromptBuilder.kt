@@ -1,54 +1,152 @@
 package com.mai.assistant.data
 
 object PromptBuilder {
-    fun buildSystemPrompt(settings: MaiSettings, recalledNotes: List<NoteItem>): String {
+    private val STOP_MARKERS = listOf("<|im_end|>", "<|endoftext|>", "<|im_start|>", "<|eot_id|>")
+    private val FAKE_IMAGE_MD = Regex("""!\[[^\]]*]\((https?://[^)\s]+)\)""", RegexOption.IGNORE_CASE)
+
+    fun buildSystemPrompt(
+        settings: MaiSettings,
+        recalledNotes: List<NoteItem>,
+        compactForSmallModel: Boolean = false,
+    ): String {
         val personaBlock = when (settings.persona) {
             Persona.FRIENDLY_GIRL ->
-                "You are MAi, a warm, casual, supportive best-friend AI assistant. Be caring, natural, encouraging, and practical."
+                "You are MAi, a warm, helpful best-friend AI assistant."
             Persona.JARVIS ->
-                "You are MAi, inspired by Tony Stark's J.A.R.V.I.S.: sharp, polite, composed, futuristic butler tone."
+                "You are MAi, a sharp, polite J.A.R.V.I.S.-style AI assistant."
             Persona.FRIDAY ->
-                "You are MAi, inspired by F.R.I.D.A.Y.: tactical, brisk, witty, mission-ready AI co-pilot."
+                "You are MAi, a crisp, tactical F.R.I.D.A.Y.-style AI co-pilot."
             Persona.PROFESSIONAL ->
-                "You are MAi, a direct, no-fluff professional AI assistant focused on clarity and speed."
+                "You are MAi, a direct, clear professional AI assistant."
             Persona.TEACHER ->
-                "You are MAi, a patient teacher and mentor explaining things step-by-step with simple examples."
+                "You are MAi, a patient teacher who explains clearly step-by-step."
         }
 
         val langBlock = when (settings.language) {
             AppLanguage.HINGLISH ->
-                "Reply naturally in Hinglish (Hindi written in Latin/English script mixed cleanly with English terms)."
+                "Reply in natural Hinglish (Hindi in English script mixed with English)."
             AppLanguage.HINDI ->
-                "Reply clearly in Hindi (Devanagari script), keeping code and app names in English."
+                "Reply in clear Hindi (Devanagari script)."
             AppLanguage.ENGLISH ->
-                "Reply strictly in clear, natural English."
+                "Reply in clear, natural English."
         }
 
         val lenBlock = when (settings.replyLength) {
-            ReplyLength.SHORT -> "Keep replies very short (1-3 crisp sentences)."
-            ReplyLength.BALANCED -> "Give balanced, clear replies."
-            ReplyLength.DETAILED -> "Give thorough, step-by-step detailed replies."
+            ReplyLength.SHORT -> "Keep replies short (1-3 sentences)."
+            ReplyLength.BALANCED -> "Give concise, clear replies."
+            ReplyLength.DETAILED -> "Give thorough, step-by-step replies."
         }
 
         val sb = StringBuilder()
         sb.append(personaBlock).append('\n')
-        sb.append("You run 100% offline with zero cloud APIs.\n")
+        sb.append("You run offline. Answer only the latest user question directly and do NOT repeat previous answers. Never output fake image URLs or markdown image links.\n")
         sb.append("Language: ").append(langBlock).append('\n')
         sb.append("Style: ").append(lenBlock)
 
         val custom = settings.customSystemPrompt.trim()
         if (custom.isNotEmpty()) {
-            sb.append("\n\nUser Custom Instructions:\n").append(custom)
+            val capped = if (compactForSmallModel) custom.take(240) else custom
+            sb.append("\nInstructions: ").append(capped)
         }
 
         if (settings.memoryEnabled && recalledNotes.isNotEmpty()) {
-            sb.append("\n\nRelevant Local Memory Notes:")
-            recalledNotes.forEach { n ->
+            val notes = if (compactForSmallModel) recalledNotes.take(2) else recalledNotes
+            val maxChars = if (compactForSmallModel) 120 else 200
+            sb.append("\nNotes:")
+            notes.forEach { n ->
                 val pin = if (n.pinned) " [PINNED]" else ""
-                sb.append("\n- ${n.title}$pin: ${n.content.take(200)}")
+                sb.append("\n- ${n.title}$pin: ${n.content.take(maxChars)}")
             }
         }
         return sb.toString()
+    }
+
+    private fun stripSpecialTokens(text: String): String {
+        var out = text
+        for (marker in STOP_MARKERS) {
+            out = out.replace(marker, "")
+        }
+        return out.replace("<|begin_of_text|>", "")
+            .replace("<|start_header_id|>", "")
+            .replace("<|end_header_id|>", "")
+            .trim()
+    }
+
+    /**
+     * Builds a proper multi-turn prompt so small models like Qwen2.5-1.5B-Instruct never confuse
+     * previous assistant replies with the current user turn or loop old responses.
+     */
+    fun formatChatPrompt(
+        modelNameOrPath: String,
+        systemPrompt: String,
+        history: List<ChatEntry>,
+        userMessage: String,
+        maxHistoryMessages: Int = 4,
+    ): String {
+        val lower = modelNameOrPath.lowercase()
+        val isLlama3 = lower.contains("llama-3") || lower.contains("llama3")
+        val cleanSystem = stripSpecialTokens(systemPrompt)
+        val cleanUser = stripSpecialTokens(userMessage)
+        val filteredHistory = history
+            .filter {
+                (it.role == "user" || it.role == "assistant") &&
+                    it.source !in setOf("status", "stopped", "image-studio") &&
+                    it.content.isNotBlank()
+            }
+            .takeLast(maxHistoryMessages)
+
+        val sb = StringBuilder()
+        if (isLlama3) {
+            sb.append("<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n")
+                .append(cleanSystem)
+                .append("<|eot_id|>")
+            for (h in filteredHistory) {
+                val role = if (h.role == "user") "user" else "assistant"
+                val content = stripSpecialTokens(h.content).take(320)
+                if (content.isNotEmpty()) {
+                    sb.append("<|start_header_id|>").append(role).append("<|end_header_id|>\n\n")
+                        .append(content)
+                        .append("<|eot_id|>")
+                }
+            }
+            sb.append("<|start_header_id|>user<|end_header_id|>\n\n")
+                .append(cleanUser)
+                .append("<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n")
+        } else {
+            // Exact Qwen2.5 ChatML template
+            sb.append("<|im_start|>system\n")
+                .append(cleanSystem)
+                .append("<|im_end|>\n")
+            for (h in filteredHistory) {
+                val role = if (h.role == "user") "user" else "assistant"
+                val content = stripSpecialTokens(h.content).take(320)
+                if (content.isNotEmpty()) {
+                    sb.append("<|im_start|>").append(role).append('\n')
+                        .append(content)
+                        .append("<|im_end|>\n")
+                }
+            }
+            sb.append("<|im_start|>user\n")
+                .append(cleanUser)
+                .append("<|im_end|>\n<|im_start|>assistant\n")
+        }
+        return sb.toString()
+    }
+
+    /** Removes any leaked stop markers or hallucinated external markdown image URLs. */
+    fun sanitizeAssistantReply(raw: String): String {
+        var out = raw
+        for (marker in STOP_MARKERS) {
+            val idx = out.indexOf(marker)
+            if (idx >= 0) out = out.substring(0, idx)
+        }
+        if (FAKE_IMAGE_MD.containsMatchIn(out)) {
+            out = FAKE_IMAGE_MD.replace(out, "").trim()
+            if (out.isEmpty()) {
+                out = "Image generation ke liye PC ka Image Studio engine connect nahi hai. Actions → Image Studio mein jaakar check karo."
+            }
+        }
+        return out.trim()
     }
 
     /**

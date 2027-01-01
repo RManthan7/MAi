@@ -1,8 +1,10 @@
 package com.mai.assistant.ui.screens
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +49,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +65,7 @@ import com.mai.assistant.data.PcHealth
 import com.mai.assistant.ui.components.MaiOrb
 import com.mai.assistant.ui.components.bounceClick
 import com.mai.assistant.ui.theme.MaiColors
+import java.io.File
 
 private val QUICK_CHIPS = listOf(
     "Hii",
@@ -82,6 +87,9 @@ fun ChatScreen(
     streamingText: String,
     ttsEnabled: Boolean,
     webSearchEnabled: Boolean,
+    generatedImagePath: String? = null,
+    onOpenImage: (String) -> Unit = {},
+    onShareImage: (String) -> Unit = {},
     onToggleSpkMute: () -> Unit,
     onToggleWebSearch: () -> Unit,
     onStopGenerating: () -> Unit,
@@ -165,6 +173,10 @@ fun ChatScreen(
                 }
             }
         } else {
+            val latestImageMsgId = remember(messages, generatedImagePath) {
+                if (generatedImagePath.isNullOrBlank()) null
+                else messages.lastOrNull { it.source == "image-studio" && it.content.startsWith("Image generated") }?.id
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -196,6 +208,48 @@ fun ChatScreen(
                                     fontSize = 14.sp,
                                     lineHeight = 20.sp,
                                 )
+                                if (entry.id == latestImageMsgId && !generatedImagePath.isNullOrBlank()) {
+                                    val bmp = remember(generatedImagePath) {
+                                        runCatching {
+                                            val f = File(generatedImagePath)
+                                            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+                                        }.getOrNull()
+                                    }
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Generated image",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(220.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(1.dp, MaiColors.Border, RoundedCornerShape(10.dp)),
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(MaiColors.CyanSoft)
+                                                    .border(1.dp, MaiColors.Cyan.copy(alpha = 0.4f), CircleShape)
+                                                    .bounceClick { onOpenImage(generatedImagePath) }
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                            ) {
+                                                Text("Open", color = MaiColors.Cyan, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(MaiColors.Bar)
+                                                    .border(1.dp, MaiColors.Border, CircleShape)
+                                                    .bounceClick { onShareImage(generatedImagePath) }
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                            ) {
+                                                Text("Share", color = MaiColors.TextPrimary, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                    }
+                                }
                                 if (entry.sources.isNotEmpty()) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),

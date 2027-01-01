@@ -55,8 +55,7 @@ class GgufLocalRunner(private val context: Context) : InferenceEngine {
     private external fun nativeUnload()
     private external fun nativeGenerateStream(
         modelPath: String,
-        systemPrompt: String,
-        userPrompt: String,
+        formattedPrompt: String,
         maxTokens: Int,
         callback: TokenStreamCallback?,
     ): String
@@ -136,19 +135,17 @@ class GgufLocalRunner(private val context: Context) : InferenceEngine {
         }
         try {
             val maxTokens = when (settings.replyLength) {
-                ReplyLength.SHORT -> 128
+                ReplyLength.SHORT -> 144
                 ReplyLength.BALANCED -> 256
-                ReplyLength.DETAILED -> 512
+                ReplyLength.DETAILED -> 480
             }
-            val recentBlock = history.takeLast(4).joinToString("\n") { h ->
-                val who = if (h.role == "user") "User" else "MAi"
-                "$who: ${h.content.take(200)}"
-            }
-            val combinedUser = if (recentBlock.isNotBlank()) {
-                "Recent context:\n$recentBlock\n\nCurrent message: $userMessage"
-            } else {
-                userMessage
-            }
+            val formattedPrompt = com.mai.assistant.data.PromptBuilder.formatChatPrompt(
+                modelNameOrPath = displayLabel,
+                systemPrompt = systemPrompt,
+                history = history,
+                userMessage = userMessage,
+                maxHistoryMessages = 4,
+            )
             val cb = object : TokenStreamCallback {
                 override fun onToken(piece: String): Boolean = onChunk(piece)
             }
@@ -161,17 +158,18 @@ class GgufLocalRunner(private val context: Context) : InferenceEngine {
                         error = "Cannot open selected .gguf file. Please re-pick it in Brain.",
                     )
                 pfd.use {
-                    nativeGenerateStream("/proc/self/fd/${it.fd}", systemPrompt, combinedUser, maxTokens, cb)
+                    nativeGenerateStream("/proc/self/fd/${it.fd}", formattedPrompt, maxTokens, cb)
                 }
             } else {
-                nativeGenerateStream(resolved, systemPrompt, combinedUser, maxTokens, cb)
+                nativeGenerateStream(resolved, formattedPrompt, maxTokens, cb)
             }
             if (result.startsWith("ERROR:")) {
                 InferenceResponse(ok = false, reply = "", source = engineName, error = result.removePrefix("ERROR:"))
             } else {
+                val cleaned = com.mai.assistant.data.PromptBuilder.sanitizeAssistantReply(result)
                 InferenceResponse(
                     ok = true,
-                    reply = result.trim(),
+                    reply = cleaned,
                     source = displayLabel.take(28),
                 )
             }

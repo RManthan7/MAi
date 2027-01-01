@@ -12,6 +12,7 @@ sealed class MobileCommand {
     data class SetTimer(val seconds: Int, val label: String) : MobileCommand()
     data class SetAlarm(val hour: Int, val minute: Int, val label: String) : MobileCommand()
     data class FindPhoneFile(val query: String) : MobileCommand()
+    data class GenerateImage(val prompt: String) : MobileCommand()
     data object DeviceStatus : MobileCommand()
     data object ReadClipboard : MobileCommand()
     data class RemotePcAction(val action: String, val target: String) : MobileCommand()
@@ -57,11 +58,97 @@ object IntentParser {
     }
 
     /**
+     * Intercepts image-generation intents (English & Hinglish) before the text LLM so small local
+     * models never hallucinate fake Unsplash/stock markdown image links.
+     */
+    fun parseImageCommand(raw: String): MobileCommand.GenerateImage? {
+        val text = raw.trim()
+        val lc = text.lowercase()
+        if (lc.isEmpty()) return null
+
+        // Avoid hijacking informational questions or YouTube/Google searches
+        if (lc.startsWith("what is ") || lc.startsWith("how to ") || lc.startsWith("explain ") ||
+            lc.startsWith("open ") || lc.contains("youtube") || lc.contains("google") || lc.contains("instagram")
+        ) {
+            return null
+        }
+
+        // English: "generate (an) image/picture/photo/pic/art/wallpaper (of/showing/for) <prompt>"
+        val enNounMatch = Regex(
+            """^(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:generate|create|make|render|produce)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|pic|art|artwork|wallpaper|illustration)\s*(?:of|showing|for|with|:)?\s*(.*)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+        if (enNounMatch != null) {
+            val prompt = cleanPhrase(enNounMatch.groupValues[1])
+                .replace(Regex("^(?:a|an|the)\\s+", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (prompt.isNotEmpty() && !prompt.lowercase().startsWith("about ")) {
+                return MobileCommand.GenerateImage(prompt)
+            }
+        }
+
+        // English: "draw/paint/sketch (me) (a/an) <prompt>"
+        val drawMatch = Regex(
+            """^(?:please\s+|pls\s+)?(?:draw|paint|sketch)\s+(?:me\s+)?(?:an?\s+|the\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+        if (drawMatch != null) {
+            val prompt = cleanPhrase(drawMatch.groupValues[1])
+            val pLc = prompt.lowercase()
+            if (prompt.isNotEmpty() && pLc !in setOf("a conclusion", "conclusion", "attention", "a blank", "blank")) {
+                return MobileCommand.GenerateImage(prompt)
+            }
+        }
+
+        // Hinglish prefix: "banao (ek) photo/image/pic/tasveer (of/ki/ka/ke) <prompt>"
+        // or "(ek) photo/image banao <prompt>" / "image generate karo <prompt>"
+        val hiPrefix = Regex(
+            """^(?:banao|banado|bna do|generate\s+karo)\s+(?:ek\s+)?(?:photo|image|pic|tasveer|wallpaper)\s*(?:of|ki|ka|ke|:)?\s*(.+)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+            ?: Regex(
+                """^(?:ek\s+)?(?:photo|image|pic|tasveer|wallpaper)\s+(?:banao|banado|bna do|generate\s+karo)\s*(?:of|ki|ka|ke|:)?\s*(.+)$""",
+                RegexOption.IGNORE_CASE,
+            ).find(text)
+        if (hiPrefix != null) {
+            val prompt = cleanPhrase(hiPrefix.groupValues[1])
+                .replace(Regex("^(?:a|an|the|ek)\\s+", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (prompt.isNotEmpty()) {
+                return MobileCommand.GenerateImage(prompt)
+            }
+        }
+
+        // Hinglish suffix: "(ek) <prompt> ki/ka/ke photo/image/pic/tasveer banao"
+        val hiSuffix = Regex(
+            """^(?:ek\s+)?(.+?)\s+(?:ki|ka|ke)\s+(?:ek\s+)?(?:photo|image|pic|tasveer|wallpaper)\s+(?:banao|banado|bna do|generate\s+karo)\s*$""",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+            ?: Regex(
+                """^(?:ek\s+)?(.+?)\s+(?:photo|image|pic|tasveer|wallpaper)\s+(?:banao|banado|bna do|generate\s+karo)\s*$""",
+                RegexOption.IGNORE_CASE,
+            ).find(text)
+        if (hiSuffix != null) {
+            val prompt = cleanPhrase(hiSuffix.groupValues[1])
+                .replace(Regex("^(?:a|an|the|ek)\\s+", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (prompt.isNotEmpty()) {
+                return MobileCommand.GenerateImage(prompt)
+            }
+        }
+
+        return null
+    }
+
+    /**
      * Multi-step chained parser supporting English & Hinglish (`and`, `then`, `ke baad`, `aur`, `par`, `me`, `mein`).
      */
     fun parseChain(raw: String): List<MobileCommand> {
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
+
+        // 0. Intercept image-generation intents first so prompts with "and" stay intact and never hit the text LLM
+        parseImageCommand(text)?.let { return listOf(it) }
 
         // 1. Compound "<platform> + search <query>" patterns evaluated before splitting on "and"
         parseSearchCommand(text)?.let { return listOf(it) }
@@ -74,6 +161,11 @@ object IntentParser {
         val segments = normalized.split("\n|\n").map { cleanPhrase(it) }.filter { it.isNotEmpty() }
         val results = mutableListOf<MobileCommand>()
         for (seg in segments) {
+            val img = parseImageCommand(seg)
+            if (img != null) {
+                results.add(img)
+                continue
+            }
             val search = parseSearchCommand(seg)
             if (search != null) {
                 results.add(search)

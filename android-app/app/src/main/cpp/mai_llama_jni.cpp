@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -84,21 +85,16 @@ size_t valid_utf8_prefix_len(const std::string & s) {
     return i;
 }
 
-std::string format_prompt(const std::string & model_path,
-                          const std::string & system_prompt,
-                          const std::string & user_prompt) {
-    const std::string lower = to_lower_copy(model_path);
-    if (lower.find("llama-3") != std::string::npos || lower.find("llama3") != std::string::npos) {
-        return "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n" +
-               system_prompt +
-               "<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n" +
-               user_prompt +
-               "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n";
+size_t find_stop_marker(const std::string & s) {
+    static const char * kStops[] = {"<|im_end|>", "<|endoftext|>", "<|im_start|>", "<|eot_id|>"};
+    size_t best = std::string::npos;
+    for (const char * marker : kStops) {
+        size_t pos = s.find(marker);
+        if (pos != std::string::npos && (best == std::string::npos || pos < best)) {
+            best = pos;
+        }
     }
-    // Default ChatML template (Qwen2.5-1.5B-Instruct)
-    return "<|im_start|>system\n" + system_prompt + "<|im_end|>\n"
-           "<|im_start|>user\n" + user_prompt + "<|im_end|>\n"
-           "<|im_start|>assistant\n";
+    return best;
 }
 
 bool ensure_model_loaded(const std::string & path, std::string & err_out) {
@@ -173,8 +169,7 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
     JNIEnv * env,
     jobject /* thiz */,
     jstring jModelPath,
-    jstring jSystemPrompt,
-    jstring jUserPrompt,
+    jstring jFormattedPrompt,
     jint maxTokens,
     jobject jCallback
 ) {
@@ -182,8 +177,7 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
     g_stop_flag.store(false);
 
     const std::string model_path = jstring_to_std(env, jModelPath);
-    const std::string system_prompt = jstring_to_std(env, jSystemPrompt);
-    const std::string user_prompt = jstring_to_std(env, jUserPrompt);
+    const std::string full_prompt = jstring_to_std(env, jFormattedPrompt);
 
     std::string load_err;
     if (!ensure_model_loaded(model_path, load_err)) {
@@ -191,11 +185,13 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
-    const std::string full_prompt = format_prompt(model_path, system_prompt, user_prompt);
+    const llama_token eos_tok = llama_vocab_eos(vocab);
+    const llama_token eot_tok = llama_vocab_eot(vocab);
 
     llama_kv_cache_clear(g_ctx);
 
-    // Tokenize prompt
+    // Tokenize pre-formatted ChatML prompt with parse_special=true and add_special=false
+    // so <|im_start|> / <|im_end|> map cleanly to special tokens without stray BOS tokens.
     int32_t max_prompt_tokens = static_cast<int32_t>(full_prompt.size()) + 64;
     std::vector<llama_token> tokens(max_prompt_tokens);
     int32_t n_tokens = llama_tokenize(
@@ -204,7 +200,7 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
         static_cast<int32_t>(full_prompt.size()),
         tokens.data(),
         max_prompt_tokens,
-        true,
+        false,
         true
     );
     if (n_tokens < 0) {
@@ -214,9 +210,9 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
 
     // Keep room for generation inside context window
     const int32_t limit = maxTokens > 0 ? maxTokens : 192;
-    if (n_tokens > CTX_SIZE - 64) {
-        int32_t keep = CTX_SIZE - 64;
-        tokens.erase(tokens.begin(), tokens.begin() + (n_tokens - keep));
+    const int32_t max_prompt_budget = CTX_SIZE - std::min(limit, CTX_SIZE / 2) - 32;
+    if (n_tokens > max_prompt_budget && max_prompt_budget > 64) {
+        tokens.erase(tokens.begin(), tokens.begin() + (n_tokens - max_prompt_budget));
     }
 
     // Evaluate prompt in batches of 256 for low peak RAM
@@ -232,12 +228,17 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
         }
     }
 
+    // Tuned sampling chain for small 1.5B instruct models (Qwen2.5-1.5B-Instruct)
+    const auto seed = static_cast<uint32_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count() & 0xFFFFFFFFu
+    );
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, 1.10f, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, 1.15f, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.90f, 1));
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.65f));
-    llama_sampler_chain_add(smpl, llama_sampler_init_dist(1337u));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.60f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
 
     jmethodID on_token_method = nullptr;
     if (jCallback != nullptr) {
@@ -256,17 +257,24 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
         llama_token next_tok = llama_sampler_sample(smpl, g_ctx, -1);
         llama_sampler_accept(smpl, next_tok);
 
-        if (llama_vocab_is_eog(vocab, next_tok)) break;
+        if (llama_vocab_is_eog(vocab, next_tok) ||
+            (eos_tok >= 0 && next_tok == eos_tok) ||
+            (eot_tok >= 0 && next_tok == eot_tok)) {
+            break;
+        }
 
         int32_t n = llama_token_to_piece(vocab, next_tok, piece_buf, sizeof(piece_buf), 0, true);
         if (n > 0) {
             std::string piece(piece_buf, n);
-            // Stop cleanly on ChatML/Llama end markers
-            if (piece.find("<|im_end|>") != std::string::npos ||
-                piece.find("<|eot_id|>") != std::string::npos) {
+            if (find_stop_marker(piece) != std::string::npos) {
                 break;
             }
             full_output.append(piece);
+            size_t stop_pos = find_stop_marker(full_output);
+            if (stop_pos != std::string::npos) {
+                full_output.erase(stop_pos);
+                break;
+            }
             utf8_pending.append(piece);
 
             const size_t safe_len = valid_utf8_prefix_len(utf8_pending);
@@ -289,6 +297,8 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
 
     // Flush any remaining complete bytes
     if (!utf8_pending.empty() && on_token_method != nullptr) {
+        size_t stop_pos = find_stop_marker(utf8_pending);
+        if (stop_pos != std::string::npos) utf8_pending.erase(stop_pos);
         const size_t safe_len = valid_utf8_prefix_len(utf8_pending);
         if (safe_len > 0) {
             jstring jpiece = std_to_jstring_utf8(env, utf8_pending.substr(0, safe_len));
@@ -297,6 +307,9 @@ Java_com_mai_assistant_engine_GgufLocalRunner_nativeGenerateStream(
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
+
+    size_t final_stop = find_stop_marker(full_output);
+    if (final_stop != std::string::npos) full_output.erase(final_stop);
 
     llama_sampler_free(smpl);
     return std_to_jstring_utf8(env, full_output);

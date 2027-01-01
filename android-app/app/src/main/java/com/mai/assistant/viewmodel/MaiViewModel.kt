@@ -350,13 +350,17 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
 
         val cfg = _settings.value
 
-        // 1. Check smart multi-step chained intent parser first
+        // 1. Check smart multi-step chained intent parser (including GenerateImage before text LLM!)
         val cmds = IntentParser.parseChain(text)
         if (cmds.isNotEmpty()) {
             genJob = viewModelScope.launch {
                 _orbState.value = OrbState.THINKING
-                val outcomes = cmds.map { executeMobileCommand(it).message }
-                appendAssistant(outcomes.joinToString(" "), "action")
+                val outcomes = cmds.map { cmd ->
+                    val src = if (cmd is MobileCommand.GenerateImage) "image-studio" else "action"
+                    executeMobileCommand(cmd).message to src
+                }
+                val combinedSource = if (outcomes.any { it.second == "image-studio" }) "image-studio" else "action"
+                appendAssistant(outcomes.joinToString("\n") { it.first }, combinedSource)
                 _orbState.value = OrbState.IDLE
             }
             return
@@ -377,11 +381,32 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
         genJob = viewModelScope.launch {
             try {
                 val history = _messages.value.dropLast(1)
-                val recalled = if (cfg.memoryEnabled) db.recallNotesForPrompt(text, 5) else emptyList()
-                var systemPrompt = PromptBuilder.buildSystemPrompt(cfg, recalled)
+                val usePc = when (cfg.computeMode) {
+                    ComputeMode.PC_LINK -> true
+                    ComputeMode.ON_DEVICE -> false
+                    ComputeMode.AUTO -> {
+                        val health = PcLinkClient.checkHealth(cfg)
+                        _pcHealth.value = health
+                        health.reachable && health.ollamaOnline && cfg.pcToken.isNotBlank()
+                    }
+                }
+
+                // Keep on-device 1.5B context lean and sharp to prevent repetition & hallucinations
+                val compact = !usePc
+                val recalled = if (cfg.memoryEnabled) {
+                    db.recallNotesForPrompt(text, if (compact) 2 else 5)
+                } else {
+                    emptyList()
+                }
+                var systemPrompt = PromptBuilder.buildSystemPrompt(cfg, recalled, compactForSmallModel = compact)
 
                 if (cfg.memoryEnabled) {
-                    systemPrompt += db.recallForPrompt(text, excludeConvId = convId, limit = 5)
+                    systemPrompt += db.recallForPrompt(
+                        query = text,
+                        excludeConvId = convId,
+                        limit = if (compact) 2 else 5,
+                        maxSnippetChars = if (compact) 120 else 220,
+                    )
                 }
 
                 val webLookup = if (cfg.webSearchEnabled && WebSearchClient.needsWebSearch(text)) {
@@ -397,16 +422,6 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
                     null
                 }
 
-                val usePc = when (cfg.computeMode) {
-                    ComputeMode.PC_LINK -> true
-                    ComputeMode.ON_DEVICE -> false
-                    ComputeMode.AUTO -> {
-                        val health = PcLinkClient.checkHealth(cfg)
-                        _pcHealth.value = health
-                        health.reachable && health.ollamaOnline && cfg.pcToken.isNotBlank()
-                    }
-                }
-
                 val response = if (usePc) {
                     PcLinkClient.chat(cfg, history, text)
                 } else {
@@ -416,7 +431,7 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
                             false
                         } else {
                             acc.append(piece)
-                            _streamingText.value = acc.toString()
+                            _streamingText.value = PromptBuilder.sanitizeAssistantReply(acc.toString())
                             true
                         }
                     }
@@ -424,8 +439,9 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (!cancelRequested) {
                     if (response.ok) {
+                        val cleanReply = PromptBuilder.sanitizeAssistantReply(response.reply)
                         val srcs = response.sources.ifEmpty { webLookup?.sources ?: emptyList() }
-                        appendAssistant(response.reply, response.source, srcs)
+                        appendAssistant(cleanReply, response.source, srcs)
                     } else if (webLookup != null) {
                         appendAssistant(
                             "Live web results for \"${webLookup.query}\":\n${webLookup.summary}",
@@ -468,6 +484,30 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
             is MobileCommand.DeepLinkSearch -> actions.openDeepLinkSearch(cmd.platform, cmd.query)
             is MobileCommand.OpenApp -> actions.openAppByName(cmd.appQuery)
             is MobileCommand.FindPhoneFile -> actions.searchPhoneFiles(cmd.query)
+            is MobileCommand.GenerateImage -> {
+                val cfg = _settings.value
+                val status = PcLinkClient.checkImageEngine(cfg)
+                _imageStatus.value = status
+                if (!status.online) {
+                    ActionOutcome(
+                        false,
+                        "Image generation ke liye PC ka Image Studio engine connect nahi hai. Actions → Image Studio mein jaakar check karo.",
+                    )
+                } else {
+                    val enhanced = "${cmd.prompt}, highly detailed, cinematic lighting, crisp focus, sharp composition"
+                    val (res, localPath) = PcLinkClient.generateImageAndDownload(app, cfg, enhanced)
+                    if (localPath != null) {
+                        _generatedImagePath.value = localPath
+                        _statusBanner.value = "Image ready in Actions → Image Studio!"
+                    }
+                    if (res.ok) {
+                        refreshSharedFiles()
+                        ActionOutcome(true, "Image generated (${status.backend}): \"${cmd.prompt}\". Actions → Image Studio mein preview, Open aur Share kar sakte ho.")
+                    } else {
+                        res
+                    }
+                }
+            }
             is MobileCommand.ToggleFlashlight -> {
                 val res = actions.toggleFlashlight(cmd.on)
                 _torchOn.value = actions.isTorchOn()

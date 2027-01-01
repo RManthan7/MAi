@@ -610,7 +610,12 @@ class NotesDatabase(context: Context) :
         return out.take(limit)
     }
 
-    fun recallForPrompt(query: String, excludeConvId: String? = null, limit: Int = 5): String {
+    fun recallForPrompt(
+        query: String,
+        excludeConvId: String? = null,
+        limit: Int = 5,
+        maxSnippetChars: Int = 220,
+    ): String {
         val lc = query.lowercase()
         val temporal = lc.contains("kal ") || lc.contains("yesterday") || lc.contains("pichhl") ||
             lc.contains("previous chat") || lc.contains("last chat") || lc.contains("maine kya bola") || lc.contains("remember")
@@ -633,10 +638,10 @@ class NotesDatabase(context: Context) :
         val top = hits.take(limit)
         if (top.isEmpty()) return ""
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-        val sb = StringBuilder("\n\nExact Word-by-Word Recalled Memory ($ftsMode):")
+        val sb = StringBuilder("\nMemory:")
         top.forEach { h ->
             val tag = if (h.entityType == "note") "NOTE" else "CHAT"
-            sb.append("\n- [$tag • ${fmt.format(Date(h.createdAt))}] ${h.title}: \"${h.content.take(220)}\"")
+            sb.append("\n- [$tag • ${fmt.format(Date(h.createdAt))}] ${h.title}: \"${h.content.take(maxSnippetChars)}\"")
         }
         return sb.toString()
     }
