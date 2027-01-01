@@ -17,6 +17,9 @@ use mai_core::intent_parser::parse_pc_intents;
 use mai_core::ollama::{ChatTurn, OllamaClient, OllamaModel};
 use mai_core::prompt::{build_system_prompt, match_instant_greeting};
 use mai_core::server::start_server;
+use mai_core::web_search::{
+    format_web_context_for_llm, needs_web_search, perform_web_lookup, WebLookupResult, WebSource,
+};
 use mai_core::MaiState;
 use serde::Serialize;
 use std::sync::Arc;
@@ -53,6 +56,7 @@ struct ChatSendResult {
     reply: String,
     model: String,
     action_executed: Option<ActionResult>,
+    sources: Vec<WebSource>,
 }
 
 #[tauri::command]
@@ -235,11 +239,17 @@ fn clear_chat_messages(state: State<'_, Arc<MaiState>>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn web_lookup(query: String) -> Result<WebLookupResult, String> {
+    Ok(perform_web_lookup(&query).await)
+}
+
+#[tauri::command]
 async fn send_chat_stream(
     app: AppHandle,
     state: State<'_, Arc<MaiState>>,
     request_id: String,
     message: String,
+    web_search_enabled: Option<bool>,
 ) -> Result<ChatSendResult, String> {
     let trimmed = message.trim().to_string();
     if trimmed.is_empty() {
@@ -281,6 +291,7 @@ async fn send_chat_stream(
             reply,
             model: "local-router".to_string(),
             action_executed: first_res,
+            sources: Vec::new(),
         });
     }
 
@@ -300,15 +311,59 @@ async fn send_chat_stream(
             reply: greeting,
             model: "instant-persona".to_string(),
             action_executed: None,
+            sources: Vec::new(),
         });
     }
 
-    // 3. Stream response from local Ollama
-    let models = state.ollama.list_models().await.map_err(|e| {
-        format!("Ollama is offline ({e}). Start Ollama locally and pull qwen2.5:1.5b or llama3.2:1b.")
-    })?;
+    // 3. Optional zero-API-key live web lookup when enabled and query needs fresh info
+    let web_on = web_search_enabled.unwrap_or(cfg.web_search_enabled);
+    let web_lookup_res = if web_on && needs_web_search(&trimmed) {
+        let wl = perform_web_lookup(&trimmed).await;
+        if wl.ok { Some(wl) } else { None }
+    } else {
+        None
+    };
+
+    // 4. Stream response from local Ollama (or return clean web lookup card if Ollama is offline!)
+    let models = match state.ollama.list_models().await {
+        Ok(m) => m,
+        Err(e) => {
+            if let Some(wl) = web_lookup_res {
+                let reply = format!("Live web results for \"{}\":\n{}", wl.query, wl.summary);
+                state.db.add_message("assistant", &reply, "web-lookup")?;
+                let _ = app.emit(
+                    "mai-chat-chunk",
+                    StreamChunkEvent {
+                        request_id,
+                        delta: reply.clone(),
+                        done: true,
+                        model: "web-lookup".to_string(),
+                    },
+                );
+                return Ok(ChatSendResult {
+                    reply,
+                    model: "web-lookup".to_string(),
+                    action_executed: None,
+                    sources: wl.sources,
+                });
+            }
+            return Err(format!(
+                "Ollama is offline ({e}). Start Ollama locally and pull qwen2.5:1.5b or llama3.2:1b."
+            ));
+        }
+    };
     let model = OllamaClient::pick_best_model(&models, &cfg.active_model);
     if model.is_empty() {
+        if let Some(wl) = web_lookup_res {
+            let reply = format!("Live web results for \"{}\":\n{}", wl.query, wl.summary);
+            state.db.add_message("assistant", &reply, "web-lookup")?;
+            return Ok(ChatSendResult {
+                reply,
+                model: "web-lookup".to_string(),
+                action_executed: None,
+                sources: wl.sources,
+            });
+        }
         return Err("No Ollama models installed. Run: ollama pull qwen2.5:1.5b".to_string());
     }
 
@@ -318,13 +373,19 @@ async fn send_chat_stream(
         Vec::new()
     };
 
-    let system_prompt = build_system_prompt(
+    let mut system_prompt = build_system_prompt(
         cfg.persona,
         &cfg.custom_system_prompt,
         cfg.language,
         cfg.reply_length,
         &recalled,
     );
+    let sources = if let Some(ref wl) = web_lookup_res {
+        system_prompt.push_str(&format_web_context_for_llm(wl));
+        wl.sources.clone()
+    } else {
+        Vec::new()
+    };
 
     let history = state.db.list_messages(10).unwrap_or_default();
     let mut turns = vec![ChatTurn {
@@ -403,6 +464,7 @@ async fn send_chat_stream(
         reply: final_reply,
         model,
         action_executed: None,
+        sources,
     })
 }
 
@@ -438,6 +500,7 @@ pub fn run() {
             remove_shared_file,
             get_image_engine_status,
             generate_image_local,
+            web_lookup,
             search_files,
             summarize_file,
             list_notes,

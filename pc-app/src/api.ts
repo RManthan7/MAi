@@ -13,6 +13,7 @@ import type {
   RuntimeStatus,
   SharedFileInfo,
   StreamChunkEvent,
+  WebSource,
 } from "./types";
 
 export const isTauriRuntime = (): boolean => {
@@ -117,10 +118,11 @@ export const maiApi = {
   },
   sendChatStream: async (
     requestId: string,
-    message: string
-  ): Promise<{ reply: string; model: string; action_executed: ActionResult | null }> => {
+    message: string,
+    webSearchEnabled?: boolean
+  ): Promise<{ reply: string; model: string; action_executed: ActionResult | null; sources?: WebSource[] }> => {
     requireTauri();
-    return invoke("send_chat_stream", { requestId, message });
+    return invoke("send_chat_stream", { requestId, message, webSearchEnabled });
   },
   onChatChunk: async (cb: (event: StreamChunkEvent) => void): Promise<UnlistenFn> => {
     if (!isTauriRuntime()) return () => {};

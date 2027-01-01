@@ -196,6 +196,13 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleWebSearch() {
+        val next = _settings.value.copy(webSearchEnabled = !_settings.value.webSearchEnabled)
+        store.save(next)
+        _settings.value = next
+        _statusBanner.value = if (next.webSearchEnabled) "Web Search ON (zero API key)" else "Web Search OFF (100% offline)"
+    }
+
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty()) return
@@ -225,12 +232,25 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // 3. Route to PC Ollama or On-Device GGUF
+        // 3. Optional zero-API-key live web lookup + PC Ollama / On-Device GGUF / clean card fallback
         viewModelScope.launch {
             _orbState.value = OrbState.THINKING
             val history = _messages.value.dropLast(1)
             val recalled = if (cfg.memoryEnabled) db.recallNotesForPrompt(text, 5) else emptyList()
-            val systemPrompt = PromptBuilder.buildSystemPrompt(cfg, recalled)
+            var systemPrompt = PromptBuilder.buildSystemPrompt(cfg, recalled)
+
+            val webLookup = if (cfg.webSearchEnabled && com.mai.assistant.engine.WebSearchClient.needsWebSearch(text)) {
+                val res = com.mai.assistant.engine.WebSearchClient.lookup(text)
+                if (res.ok) {
+                    systemPrompt += com.mai.assistant.engine.WebSearchClient.formatContextForPrompt(res)
+                    res
+                } else {
+                    res.offlineError?.let { _statusBanner.value = it }
+                    null
+                }
+            } else {
+                null
+            }
 
             val response = when (cfg.computeMode) {
                 ComputeMode.PC_LINK -> PcLinkClient.chat(cfg, history, text)
@@ -247,7 +267,15 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (response.ok) {
-                appendAssistant(response.reply, response.source)
+                val srcs = response.sources.ifEmpty { webLookup?.sources ?: emptyList() }
+                appendAssistant(response.reply, response.source, srcs)
+            } else if (webLookup != null) {
+                // No local model loaded yet — show clean summarized live web result card directly!
+                appendAssistant(
+                    "Live web results for \"${webLookup.query}\":\n${webLookup.summary}",
+                    "web-lookup",
+                    webLookup.sources,
+                )
             } else {
                 appendAssistant(response.error ?: "No local model ready.", "status")
             }
@@ -255,9 +283,14 @@ class MaiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun appendAssistant(content: String, source: String) {
-        val entry = db.addMessage("assistant", content, source)
-        _messages.value = _messages.value + entry
+    private fun appendAssistant(
+        content: String,
+        source: String,
+        sources: List<com.mai.assistant.data.WebSource> = emptyList(),
+    ) {
+        val persisted = db.addMessage("assistant", content, source)
+        val withSources = if (sources.isNotEmpty()) persisted.copy(sources = sources) else persisted
+        _messages.value = _messages.value + withSources
         if (_settings.value.voiceReplyEnabled) {
             autoListenPending = _settings.value.autoListenAfterReply
             voice.speak(content, _settings.value.language.speechLocale)

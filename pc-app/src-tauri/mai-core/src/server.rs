@@ -26,6 +26,9 @@ use crate::image_gen::{detect_local_image_engine, generate_local_image, ImageGen
 use crate::intent_parser::parse_pc_intents;
 use crate::ollama::{ChatTurn, OllamaClient};
 use crate::prompt::{build_system_prompt, match_instant_greeting};
+use crate::web_search::{
+    format_web_context_for_llm, needs_web_search, perform_web_lookup, WebSource,
+};
 use crate::MaiState;
 
 pub const TOKEN_HEADER: &str = "x-mai-token";
@@ -73,6 +76,8 @@ pub struct ChatPayload {
     pub reply_length: Option<ReplyLength>,
     #[serde(default)]
     pub memory_enabled: Option<bool>,
+    #[serde(default)]
+    pub web_search_enabled: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -82,7 +87,14 @@ pub struct ChatResponse {
     pub action_executed: Option<ActionResult>,
     #[serde(default)]
     pub actions_executed: Vec<ActionResult>,
+    #[serde(default)]
+    pub sources: Vec<WebSource>,
     pub done: bool,
+}
+
+#[derive(Deserialize)]
+struct WebSearchPayload {
+    query: String,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +153,7 @@ pub fn build_router(state: Arc<MaiState>) -> Router {
         .route("/api/files/shared/:name", delete(delete_shared_handler))
         .route("/api/image/status", get(image_status_handler))
         .route("/api/image/generate", post(image_generate_handler))
+        .route("/api/web/search", post(web_search_handler))
         .route("/api/notes", get(list_notes_handler).post(create_note_handler))
         .route("/api/notes/:id", put(update_note_handler).delete(delete_note_handler))
         .route("/api/notes/sync", post(sync_notes_handler))
@@ -310,6 +323,7 @@ async fn chat_handler(
             model: "local-router".to_string(),
             action_executed: first,
             actions_executed: results,
+            sources: Vec::new(),
             done: true,
         })
         .into_response();
@@ -322,15 +336,36 @@ async fn chat_handler(
             model: "instant-persona".to_string(),
             action_executed: None,
             actions_executed: Vec::new(),
+            sources: Vec::new(),
             done: true,
         })
         .into_response();
     }
 
-    // 3. Otherwise offload to local Ollama
+    // 3. Optional live zero-API-key web search when enabled and query needs current info
+    let web_on = payload.web_search_enabled.unwrap_or(cfg.web_search_enabled);
+    let web_lookup = if web_on && needs_web_search(&user_msg) {
+        let res = perform_web_lookup(&user_msg).await;
+        if res.ok { Some(res) } else { None }
+    } else {
+        None
+    };
+
+    // 4. Offload to local Ollama (or return clean web lookup card if Ollama is offline!)
     let models = match state.ollama.list_models().await {
         Ok(m) => m,
         Err(err) => {
+            if let Some(wl) = web_lookup {
+                return Json(ChatResponse {
+                    reply: format!("Live web results for \"{}\":\n{}", wl.query, wl.summary),
+                    model: "web-lookup".to_string(),
+                    action_executed: None,
+                    actions_executed: Vec::new(),
+                    sources: wl.sources,
+                    done: true,
+                })
+                .into_response();
+            }
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({
@@ -344,6 +379,17 @@ async fn chat_handler(
     let requested = payload.model.as_deref().unwrap_or(&cfg.active_model);
     let model = OllamaClient::pick_best_model(&models, requested);
     if model.is_empty() {
+        if let Some(wl) = web_lookup {
+            return Json(ChatResponse {
+                reply: format!("Live web results for \"{}\":\n{}", wl.query, wl.summary),
+                model: "web-lookup".to_string(),
+                action_executed: None,
+                actions_executed: Vec::new(),
+                sources: wl.sources,
+                done: true,
+            })
+            .into_response();
+        }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
@@ -360,13 +406,19 @@ async fn chat_handler(
         Vec::new()
     };
 
-    let system_prompt = build_system_prompt(
+    let mut system_prompt = build_system_prompt(
         persona,
         payload.custom_system_prompt.as_deref().unwrap_or(&cfg.custom_system_prompt),
         language,
         payload.reply_length.unwrap_or(cfg.reply_length),
         &recalled,
     );
+    let sources = if let Some(ref wl) = web_lookup {
+        system_prompt.push_str(&format_web_context_for_llm(wl));
+        wl.sources.clone()
+    } else {
+        Vec::new()
+    };
 
     let mut turns = vec![ChatTurn {
         role: "system".to_string(),
@@ -385,15 +437,33 @@ async fn chat_handler(
             model,
             action_executed: None,
             actions_executed: Vec::new(),
+            sources,
             done: true,
         })
         .into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(err) => {
+            if let Some(wl) = web_lookup {
+                return Json(ChatResponse {
+                    reply: format!("Live web results for \"{}\":\n{}", wl.query, wl.summary),
+                    model: "web-lookup".to_string(),
+                    action_executed: None,
+                    actions_executed: Vec::new(),
+                    sources: wl.sources,
+                    done: true,
+                })
+                .into_response();
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": err })),
+            )
+                .into_response()
+        }
     }
+}
+
+async fn web_search_handler(Json(payload): Json<WebSearchPayload>) -> Json<crate::web_search::WebLookupResult> {
+    Json(perform_web_lookup(&payload.query).await)
 }
 
 async fn action_handler(
@@ -876,5 +946,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(chat_resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn web_search_helpers_and_ssrf_guard() {
+        use crate::web_search::{
+            extract_search_query, extract_weather_city, html_to_readable_text, is_public_http_url,
+            needs_web_search, parse_ddg_html_results,
+        };
+
+        assert!(needs_web_search("today's weather in Mumbai"));
+        assert!(needs_web_search("latest news about SpaceX"));
+        assert!(needs_web_search("search online for Rust Tauri"));
+        assert!(!needs_web_search("hi"));
+
+        assert_eq!(extract_search_query("search online for Rust Tauri"), "Rust Tauri");
+        assert_eq!(extract_weather_city("weather in Mumbai today").as_deref(), Some("Mumbai"));
+
+        assert!(is_public_http_url("https://en.wikipedia.org/wiki/Rust"));
+        assert!(!is_public_http_url("http://127.0.0.1:48880/api/status"));
+        assert!(!is_public_http_url("http://192.168.1.5/admin"));
+        assert!(!is_public_http_url("http://localhost:11434"));
+
+        let sample = "<html><head><style>.x{}</style><script>alert(1)</script></head><body><p>Hello &amp; <b>world</b></p></body></html>";
+        let clean = html_to_readable_text(sample, 100);
+        assert_eq!(clean, "Hello & world");
+
+        let ddg = r#"<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpost">Example Post</a><a class="result__snippet">Fresh snippet text.</a>"#;
+        let parsed = parse_ddg_html_results(ddg, 3);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].url, "https://example.com/post");
+        assert_eq!(parsed[0].title, "Example Post");
+        assert!(parsed[0].snippet.contains("Fresh snippet"));
     }
 }

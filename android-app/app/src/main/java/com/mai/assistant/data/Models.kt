@@ -55,6 +55,7 @@ data class MaiSettings(
     val language: AppLanguage = AppLanguage.HINGLISH,
     val replyLength: ReplyLength = ReplyLength.SHORT,
     val memoryEnabled: Boolean = true,
+    val webSearchEnabled: Boolean = true,
     val voiceReplyEnabled: Boolean = true, // ON by default for JARVIS experience
     val autoListenAfterReply: Boolean = false, // Optional continuous hands-free loop
     val computeMode: ComputeMode = ComputeMode.AUTO,
@@ -65,6 +66,13 @@ data class MaiSettings(
     val pcHost: String = "127.0.0.1",
     val pcPort: Int = 48880,
     val pcToken: String = "",
+)
+
+data class WebSource(
+    val title: String,
+    val url: String,
+    val snippet: String = "",
+    val provider: String = "",
 )
 
 data class NoteItem(
@@ -84,6 +92,7 @@ data class ChatEntry(
     val content: String,
     val source: String = "local",
     val createdAt: Long = System.currentTimeMillis(),
+    val sources: List<WebSource> = emptyList(),
 )
 
 data class PcHealth(

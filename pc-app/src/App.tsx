@@ -92,6 +92,15 @@ export function App() {
             onMessagesChange={setMessages}
             status={status}
             tauriAvailable={tauriAvailable}
+            webSearchEnabled={config?.web_search_enabled ?? true}
+            onToggleWebSearch={() => {
+              if (!config) return;
+              const next = { ...config, web_search_enabled: !config.web_search_enabled };
+              setConfig(next);
+              if (tauriAvailable) {
+                maiApi.saveConfig(next).then(setConfig).catch(() => {});
+              }
+            }}
           />
         )}
         {activeTab === "actions" && <PcActionsView />}

@@ -148,6 +148,12 @@ fun BrainScreen(
                     onCheckedChange = { draft = draft.copy(memoryEnabled = it) },
                 )
                 ToggleItem(
+                    title = "Web Search (Online — Zero API Key)",
+                    subtitle = "Live weather, news & facts via Open-Meteo, DuckDuckGo & Wikipedia",
+                    checked = draft.webSearchEnabled,
+                    onCheckedChange = { draft = draft.copy(webSearchEnabled = it) },
+                )
+                ToggleItem(
                     title = "Voice Replies (TTS)",
                     subtitle = "ON by default — speak replies offline",
                     checked = draft.voiceReplyEnabled,

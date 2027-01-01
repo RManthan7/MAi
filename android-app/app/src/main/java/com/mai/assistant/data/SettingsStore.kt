@@ -17,6 +17,7 @@ class SettingsStore(context: Context) {
         language = AppLanguage.fromKey(prefs.getString("language", AppLanguage.HINGLISH.key)),
         replyLength = ReplyLength.fromKey(prefs.getString("reply_length", ReplyLength.SHORT.key)),
         memoryEnabled = prefs.getBoolean("memory_enabled", true),
+        webSearchEnabled = prefs.getBoolean("web_search_enabled", true),
         voiceReplyEnabled = prefs.getBoolean("voice_reply_enabled", true),
         autoListenAfterReply = prefs.getBoolean("auto_listen_after_reply", false),
         computeMode = ComputeMode.fromKey(prefs.getString("compute_mode", ComputeMode.AUTO.key)),
@@ -36,6 +37,7 @@ class SettingsStore(context: Context) {
             .putString("language", settings.language.key)
             .putString("reply_length", settings.replyLength.key)
             .putBoolean("memory_enabled", settings.memoryEnabled)
+            .putBoolean("web_search_enabled", settings.webSearchEnabled)
             .putBoolean("voice_reply_enabled", settings.voiceReplyEnabled)
             .putBoolean("auto_listen_after_reply", settings.autoListenAfterReply)
             .putString("compute_mode", settings.computeMode.key)

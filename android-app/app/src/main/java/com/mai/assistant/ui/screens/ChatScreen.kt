@@ -1,8 +1,9 @@
 package com.mai.assistant.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,9 +41,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mai.assistant.data.ChatEntry
@@ -55,9 +57,9 @@ import com.mai.assistant.ui.theme.MaiColors
 
 private val QUICK_CHIPS = listOf(
     "Hii",
+    "Today's weather in Mumbai",
     "open YouTube and search Techno Gamers",
     "Torch on",
-    "Battery status",
     "PC screenshot",
 )
 
@@ -68,10 +70,13 @@ fun ChatScreen(
     orbState: OrbState,
     pcHealth: PcHealth,
     hasGgufModel: Boolean,
+    webSearchEnabled: Boolean,
+    onToggleWebSearch: () -> Unit,
     onSend: (String) -> Unit,
     onOrbClick: () -> Unit,
     onClearChat: () -> Unit,
 ) {
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -96,12 +101,7 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                MaiOrb(
-                    state = orbState,
-                    size = 112.dp,
-                    label = "TAP",
-                    onClick = onOrbClick,
-                )
+                MaiOrb(state = orbState, size = 112.dp, label = "TAP", onClick = onOrbClick)
                 Spacer(Modifier.height(14.dp))
                 Text(
                     text = if (orbState == OrbState.LISTENING) "Listening… speak now" else "Tap Orb to Speak",
@@ -115,11 +115,11 @@ fun ChatScreen(
                 Text(
                     text = when {
                         pcHealth.reachable && pcHealth.ollamaOnline ->
-                            "PC Link active (${pcHealth.activeModel}). Ready for chat & tasks."
+                            "PC Link active (${pcHealth.activeModel}). Web Search is ${if (webSearchEnabled) "ON" else "OFF"}."
                         hasGgufModel ->
-                            "External .gguf selected. Quick phone actions work 100% offline."
+                            "External .gguf ready. Live Web Search is ${if (webSearchEnabled) "ON" else "OFF"}."
                         else ->
-                            "Quick mobile actions work right away. Pick a .gguf model or link your PC in Brain."
+                            "Quick actions, greetings & zero-API-key web lookups work right away."
                     },
                     color = MaiColors.TextMuted,
                     fontSize = 13.sp,
@@ -153,9 +153,7 @@ fun ChatScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -167,7 +165,7 @@ fun ChatScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .widthIn(max = 310.dp)
+                                .widthIn(max = 320.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (isUser) MaiColors.CyanSoft else MaiColors.Card)
                                 .border(
@@ -177,12 +175,47 @@ fun ChatScreen(
                                 )
                                 .padding(horizontal = 13.dp, vertical = 10.dp),
                         ) {
-                            Text(
-                                text = entry.content,
-                                color = MaiColors.TextPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = entry.content,
+                                    color = MaiColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                )
+                                if (entry.sources.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        entry.sources.forEach { src ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(MaiColors.CyanSoft)
+                                                    .border(1.dp, MaiColors.Cyan.copy(alpha = 0.35f), CircleShape)
+                                                    .bounceClick {
+                                                        runCatching {
+                                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(src.url)).apply {
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            }
+                                                            context.startActivity(intent)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "↗ ${src.title}",
+                                                    color = MaiColors.Cyan,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Text(
                             text = if (isUser) "You" else "MAi • ${entry.source}",
@@ -197,37 +230,33 @@ fun ChatScreen(
             }
         }
 
-        // Sticky bottom composer bar
+        // Sticky bottom composer bar with imePadding + quick Web Search toggle pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaiColors.Bar)
                 .border(1.dp, MaiColors.Border)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MaiOrb(
-                state = orbState,
-                size = 40.dp,
-                label = "MIC",
-                onClick = onOrbClick,
-            )
+            MaiOrb(state = orbState, size = 38.dp, label = "MIC", onClick = onOrbClick)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaiColors.Card)
                     .border(1.dp, MaiColors.Border, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 11.dp, vertical = 10.dp),
             ) {
                 if (input.isEmpty()) {
                     Text(
-                        text = "Ask MAi or give a command…",
+                        text = if (webSearchEnabled) "Ask online or run command…" else "Ask offline or run command…",
                         color = MaiColors.TextMuted,
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         softWrap = false,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 BasicTextField(
@@ -239,14 +268,43 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            // Quick Globe Toggle (Web Search ON/OFF)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (webSearchEnabled) MaiColors.CyanSoft else MaiColors.Card)
+                    .border(1.dp, if (webSearchEnabled) MaiColors.Cyan else MaiColors.Border, CircleShape)
+                    .bounceClick(onClick = onToggleWebSearch),
+                contentAlignment = Alignment.Center,
+            ) {
+                val tint = if (webSearchEnabled) MaiColors.Cyan else MaiColors.TextMuted
+                androidx.compose.foundation.Canvas(modifier = Modifier.size(18.dp)) {
+                    val r = size.minDimension / 2f - 1.dp.toPx()
+                    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4.dp.toPx())
+                    drawCircle(color = tint, radius = r, style = stroke)
+                    drawLine(
+                        color = tint,
+                        start = androidx.compose.ui.geometry.Offset(center.x - r, center.y),
+                        end = androidx.compose.ui.geometry.Offset(center.x + r, center.y),
+                        strokeWidth = 1.2.dp.toPx(),
+                    )
+                    drawOval(
+                        color = tint,
+                        topLeft = androidx.compose.ui.geometry.Offset(center.x - r * 0.48f, center.y - r),
+                        size = androidx.compose.ui.geometry.Size(r * 0.96f, r * 2f),
+                        style = stroke,
+                    )
+                }
+            }
             if (messages.isNotEmpty() && input.isEmpty()) {
-                IconButton(onClick = onClearChat, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onClearChat, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = "Clear chat", tint = MaiColors.TextMuted)
                 }
             } else {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(if (input.isNotBlank()) MaiColors.CyanDeep else MaiColors.Card)
                         .bounceClick(enabled = input.isNotBlank()) {

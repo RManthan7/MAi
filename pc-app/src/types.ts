@@ -10,10 +10,18 @@ export interface AppConfig {
   language: Language;
   reply_length: ReplyLength;
   memory_enabled: boolean;
+  web_search_enabled: boolean;
   ollama_url: string;
   active_model: string;
   server_port: number;
   auth_token: string;
+}
+
+export interface WebSource {
+  title: string;
+  url: string;
+  snippet: string;
+  provider: string;
 }
 
 export interface OllamaModel {
@@ -68,6 +76,7 @@ export interface ChatMessage {
   content: string;
   source: string;
   created_at: number;
+  sources?: WebSource[];
 }
 
 export interface StreamChunkEvent {

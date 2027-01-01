@@ -153,6 +153,8 @@ fun MAiScaffold(vm: MaiViewModel) {
                     orbState = orbState,
                     pcHealth = pcHealth,
                     hasGgufModel = settings.ggufUri.isNotBlank(),
+                    webSearchEnabled = settings.webSearchEnabled,
+                    onToggleWebSearch = vm::toggleWebSearch,
                     onSend = vm::sendMessage,
                     onOrbClick = vm::toggleVoicePushToTalk,
                     onClearChat = vm::clearChat,

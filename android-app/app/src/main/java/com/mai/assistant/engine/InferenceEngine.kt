@@ -2,12 +2,14 @@ package com.mai.assistant.engine
 
 import com.mai.assistant.data.ChatEntry
 import com.mai.assistant.data.MaiSettings
+import com.mai.assistant.data.WebSource
 
 data class InferenceResponse(
     val ok: Boolean,
     val reply: String,
     val source: String,
     val error: String? = null,
+    val sources: List<WebSource> = emptyList(),
 )
 
 /**

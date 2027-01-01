@@ -9,6 +9,7 @@ pub mod ollama;
 pub mod prompt;
 pub mod server;
 pub mod sys_monitor;
+pub mod web_search;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

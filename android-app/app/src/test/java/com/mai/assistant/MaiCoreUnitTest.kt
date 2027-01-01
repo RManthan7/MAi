@@ -64,4 +64,19 @@ class MaiCoreUnitTest {
         assertNotNull(PromptBuilder.matchInstantGreeting("kaise ho", Persona.JARVIS, AppLanguage.HINGLISH))
         assertNotNull(PromptBuilder.matchInstantGreeting("hello", Persona.FRIDAY, AppLanguage.ENGLISH))
     }
+
+    @Test
+    fun webSearchHelpersAndSsrfGuard() {
+        val ws = com.mai.assistant.engine.WebSearchClient
+        assertTrue(ws.needsWebSearch("today's weather in Delhi"))
+        assertTrue(ws.needsWebSearch("latest news tech"))
+        assertFalse(ws.needsWebSearch("hi"))
+        assertEquals("Rust Tauri", ws.extractQuery("search online for Rust Tauri"))
+        assertEquals("Delhi", ws.extractWeatherCity("weather in Delhi today"))
+        assertTrue(ws.isPublicHttpUrl("https://en.wikipedia.org/wiki/Kotlin"))
+        assertFalse(ws.isPublicHttpUrl("http://127.0.0.1:48880/api/status"))
+        assertFalse(ws.isPublicHttpUrl("http://192.168.1.5/admin"))
+        val clean = ws.htmlToReadableText("<script>alert(1)</script><p>Hello &amp; <b>world</b></p>")
+        assertEquals("Hello & world", clean)
+    }
 }

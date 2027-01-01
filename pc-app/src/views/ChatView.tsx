@@ -1,4 +1,4 @@
-import { AlertCircle, Send, Trash2 } from "lucide-react";
+import { AlertCircle, ExternalLink, Globe, Send, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { maiApi } from "../api";
 import { MarkdownView } from "../components/MarkdownView";
@@ -10,13 +10,15 @@ interface ChatViewProps {
   onMessagesChange: (next: ChatMessage[]) => void;
   status: RuntimeStatus | null;
   tauriAvailable: boolean;
+  webSearchEnabled: boolean;
+  onToggleWebSearch: () => void;
 }
 
 const QUICK_CHIPS = [
   "Chrome khol do",
+  "Today's weather in Mumbai",
+  "Latest news tech",
   "Open VS Code",
-  "Volume up",
-  "Summarize my day plan",
   "Explain recursion simply",
 ];
 
@@ -25,6 +27,8 @@ export function ChatView({
   onMessagesChange,
   status,
   tauriAvailable,
+  webSearchEnabled,
+  onToggleWebSearch,
 }: ChatViewProps) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -88,13 +92,14 @@ export function ChatView({
     setStreamingModel("");
 
     try {
-      const res = await maiApi.sendChatStream(reqId, text);
+      const res = await maiApi.sendChatStream(reqId, text, webSearchEnabled);
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
         role: "assistant",
         content: res.reply,
         source: res.model,
         created_at: Date.now(),
+        sources: res.sources ?? [],
       };
       onMessagesChange([...nextList, assistantMsg]);
     } catch (e) {
@@ -137,11 +142,11 @@ export function ChatView({
               title="MAi Ready"
               onClick={() => document.getElementById("chat-input")?.focus()}
             />
-            <h2>MAi is ready — 100% offline</h2>
+            <h2>MAi is ready — local &amp; optional live web</h2>
             <p>
               {status?.ollama_online
-                ? `Connected to local Ollama (${status.active_model || "no model selected"}). Try a quick PC action or ask anything.`
-                : "Instant PC commands work even when Ollama is offline. Start Ollama locally with qwen2.5:1.5b for full AI chat."}
+                ? `Connected to local Ollama (${status.active_model || "no model selected"}). Toggle the globe icon for live zero-API-key web search.`
+                : "Instant PC commands and zero-API-key web lookups work even before Ollama starts."}
             </p>
             <div className="chips-row">
               {QUICK_CHIPS.map((chip) => (
@@ -166,6 +171,33 @@ export function ChatView({
                   ) : (
                     <span>{m.content}</span>
                   )}
+                  {m.sources && m.sources.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 6,
+                        marginTop: 10,
+                        paddingTop: 8,
+                        borderTop: "1px solid var(--border)",
+                      }}
+                    >
+                      {m.sources.map((src, si) => (
+                        <a
+                          key={si}
+                          href={src.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="pill cyan"
+                          style={{ textDecoration: "none", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" }}
+                          title={src.snippet || src.url}
+                        >
+                          <ExternalLink size={11} />
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{src.title}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <span className="msg-meta">
                   {m.role === "user" ? "You" : `MAi • ${m.source || "local"}`}
@@ -179,7 +211,9 @@ export function ChatView({
                   {streamingText ? (
                     <MarkdownView content={streamingText} />
                   ) : (
-                    <span style={{ color: "var(--text-muted)" }}>Thinking locally…</span>
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {webSearchEnabled ? "Thinking / checking web…" : "Thinking locally…"}
+                    </span>
                   )}
                 </div>
                 <span className="msg-meta">
@@ -204,7 +238,11 @@ export function ChatView({
             id="chat-input"
             className="composer-input"
             rows={1}
-            placeholder="Ask MAi or type a command (e.g. Chrome khol do, volume up)…"
+            placeholder={
+              webSearchEnabled
+                ? "Ask anything (Web Search ON) or run a command…"
+                : "Ask MAi offline or type a command…"
+            }
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -214,6 +252,16 @@ export function ChatView({
               }
             }}
           />
+          <button
+            type="button"
+            className={`btn ${webSearchEnabled ? "primary" : "ghost"}`}
+            style={{ padding: "7px 10px" }}
+            title={webSearchEnabled ? "Live Web Search ON (zero API key)" : "Live Web Search OFF (100% offline)"}
+            onClick={onToggleWebSearch}
+            id="toggle-web-search-btn"
+          >
+            <Globe size={15} />
+          </button>
           {messages.length > 0 && (
             <button
               type="button"

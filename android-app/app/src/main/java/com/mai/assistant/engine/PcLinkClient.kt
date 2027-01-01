@@ -87,6 +87,7 @@ object PcLinkClient {
                 .put("language", settings.language.key)
                 .put("reply_length", settings.replyLength.key)
                 .put("memory_enabled", settings.memoryEnabled)
+                .put("web_search_enabled", settings.webSearchEnabled)
 
             val conn = openConn("${baseUrl(settings)}/api/chat", "POST", settings.pcToken, timeoutMs = 60000)
             OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
@@ -94,10 +95,25 @@ object PcLinkClient {
             val body = readBody(conn)
             if (code in 200..299) {
                 val json = JSONObject(body)
+                val parsedSources = mutableListOf<com.mai.assistant.data.WebSource>()
+                json.optJSONArray("sources")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        parsedSources.add(
+                            com.mai.assistant.data.WebSource(
+                                title = o.optString("title", "Source"),
+                                url = o.optString("url", ""),
+                                snippet = o.optString("snippet", ""),
+                                provider = o.optString("provider", ""),
+                            )
+                        )
+                    }
+                }
                 InferenceResponse(
                     ok = true,
                     reply = json.optString("reply", ""),
                     source = "PC • ${json.optString("model", "ollama")}",
+                    sources = parsedSources,
                 )
             } else {
                 val err = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()

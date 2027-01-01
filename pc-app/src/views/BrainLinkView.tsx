@@ -176,6 +176,23 @@ export function BrainLinkView({
             <span className="switch-thumb" />
           </button>
         </div>
+
+        <div className="toggle-row" style={{ marginTop: 4 }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>Web Search (Online — Zero API Key)</div>
+            <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              Auto-lookup live weather, news, and facts via Open-Meteo, DuckDuckGo &amp; Wikipedia with offline fallback.
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`switch ${draft.web_search_enabled ? "on" : ""}`}
+            aria-label="Toggle live web search"
+            onClick={() => setDraft({ ...draft, web_search_enabled: !draft.web_search_enabled })}
+          >
+            <span className="switch-thumb" />
+          </button>
+        </div>
       </div>
 
       <div className="panel-card" style={{ marginBottom: 16 }}>
