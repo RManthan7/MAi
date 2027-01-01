@@ -1,8 +1,13 @@
 use crate::config::{Language, Persona, ReplyLength};
 use crate::db::Note;
 
-/// Builds the full system prompt combining Persona, Language, Reply Length,
-/// optional Custom System Prompt, and recalled local SQLite notes.
+pub const IMAGE_OFFLINE_MSG: &str =
+    "Image generation ke liye PC ka Image Studio engine connect nahi hai. Image Studio tab mein jaakar check karo.";
+
+const STOP_MARKERS: &[&str] = &["<|im_end|>", "<|endoftext|>", "<|im_start|>", "<|eot_id|>"];
+
+/// Builds a concise system prompt tailored for small local models (1B–3B) combining Persona,
+/// Language, Reply Length, optional Custom System Prompt, and recalled local SQLite notes.
 pub fn build_system_prompt(
     persona: Persona,
     custom_system_prompt: &str,
@@ -11,76 +16,84 @@ pub fn build_system_prompt(
     recalled_notes: &[Note],
 ) -> String {
     let persona_block = match persona {
-        Persona::FriendlyGirl => {
-            "You are MAi, a warm, casual, supportive best-friend AI assistant. \
-             Be caring, natural, encouraging, and practical like a smart close friend."
-        }
-        Persona::Jarvis => {
-            "You are MAi, inspired by Tony Stark's J.A.R.V.I.S.: sharp, polite, composed, futuristic butler tone. \
-             Be concise, perceptive, and proactively helpful."
-        }
-        Persona::Friday => {
-            "You are MAi, inspired by F.R.I.D.A.Y.: tactical, brisk, witty, loyal, mission-ready AI co-pilot. \
-             Keep status updates crisp and confident."
-        }
-        Persona::Professional => {
-            "You are MAi, a direct, no-fluff professional AI assistant. \
-             Prioritize clarity, accuracy, structured answers, and speed."
-        }
-        Persona::Teacher => {
-            "You are MAi, a patient teacher and mentor. \
-             Break concepts down step-by-step in simple, intuitive language with tiny examples."
-        }
+        Persona::FriendlyGirl => "You are MAi, a warm, helpful best-friend AI assistant.",
+        Persona::Jarvis => "You are MAi, a sharp, polite J.A.R.V.I.S.-style AI assistant.",
+        Persona::Friday => "You are MAi, a crisp, tactical F.R.I.D.A.Y.-style AI co-pilot.",
+        Persona::Professional => "You are MAi, a direct, clear professional AI assistant.",
+        Persona::Teacher => "You are MAi, a patient teacher who explains clearly step-by-step.",
     };
 
     let lang_block = match language {
-        Language::Hinglish => {
-            "Reply naturally in Hinglish (Hindi words written in Latin/English script mixed cleanly with English technical terms)."
-        }
-        Language::Hindi => {
-            "Reply clearly in Hindi (Devanagari script), keeping code, commands, and app names in English."
-        }
-        Language::English => {
-            "Reply strictly in clear, natural English."
-        }
+        Language::Hinglish => "Reply in natural Hinglish (Hindi in English script mixed with English).",
+        Language::Hindi => "Reply in clear Hindi (Devanagari script).",
+        Language::English => "Reply in clear, natural English.",
     };
 
     let length_block = match reply_length {
-        ReplyLength::Short => {
-            "Keep replies very short (1-3 crisp sentences or brief bullets) for fast reading and low compute."
-        }
-        ReplyLength::Balanced => {
-            "Give balanced, clear replies with just enough detail to be completely useful."
-        }
-        ReplyLength::Detailed => {
-            "Provide thorough, well-structured explanations with practical steps when helpful."
-        }
+        ReplyLength::Short => "Keep replies short (1-3 sentences).",
+        ReplyLength::Balanced => "Give concise, clear replies.",
+        ReplyLength::Detailed => "Give thorough, step-by-step replies.",
     };
 
     let mut prompt = format!(
         "{persona_block}\n\
-         You run 100% offline with zero cloud APIs. Never claim to perform destructive system actions \
-         (deleting system files, editing registry, formatting drives). Only confirm safe approved actions.\n\
+         You run offline. Answer only the latest user question directly and do NOT repeat previous answers. Never output fake image URLs or markdown image links.\n\
          Language: {lang_block}\n\
-         Response style: {length_block}"
+         Style: {length_block}"
     );
 
     let custom = custom_system_prompt.trim();
     if !custom.is_empty() {
-        prompt.push_str("\n\nUser Custom Instructions:\n");
-        prompt.push_str(custom);
+        prompt.push_str("\nInstructions: ");
+        prompt.push_str(&truncate_chars(custom, 240));
     }
 
     if !recalled_notes.is_empty() {
-        prompt.push_str("\n\nRelevant Local Memory Notes (private, on-device):");
-        for note in recalled_notes {
+        prompt.push_str("\nNotes:");
+        for note in recalled_notes.iter().take(2) {
             let tag = if note.pinned { " [PINNED]" } else { "" };
-            let snippet = truncate_chars(&note.content, 240);
+            let snippet = truncate_chars(&note.content, 120);
             prompt.push_str(&format!("\n- {}{}: {}", note.title, tag, snippet));
         }
     }
 
     prompt
+}
+
+/// Strips leaked stop markers (`<|im_end|>`, `<|endoftext|>`, etc.) and any hallucinated
+/// external markdown image links (`![...](https://...)`) without adding a regex crate.
+pub fn sanitize_assistant_reply(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for marker in STOP_MARKERS {
+        if let Some(idx) = out.find(marker) {
+            out.truncate(idx);
+        }
+    }
+
+    // Strip markdown images pointing to external http(s) URLs
+    let mut removed_img = false;
+    loop {
+        let Some(start) = out.find("![") else { break };
+        let rest = &out[start..];
+        let Some(mid) = rest.find("](") else { break };
+        let after_mid = &rest[mid + 2..];
+        let Some(end_rel) = after_mid.find(')') else { break };
+        let url = after_mid[..end_rel].trim().to_lowercase();
+        if url.starts_with("http://") || url.starts_with("https://") {
+            let end = start + mid + 2 + end_rel + 1;
+            out.replace_range(start..end, "");
+            removed_img = true;
+        } else {
+            break;
+        }
+    }
+
+    let trimmed = out.trim().to_string();
+    if removed_img && trimmed.is_empty() {
+        IMAGE_OFFLINE_MSG.to_string()
+    } else {
+        trimmed
+    }
 }
 
 /// Instant warm persona-aware reply for basic greetings even before any LLM model is running.

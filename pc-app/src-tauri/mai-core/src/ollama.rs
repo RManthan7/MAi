@@ -49,7 +49,26 @@ struct OllamaChatRequest {
 #[derive(Debug, Serialize)]
 struct OllamaOptions {
     temperature: f32,
+    top_p: f32,
+    top_k: u32,
+    repeat_penalty: f32,
+    repeat_last_n: i32,
     num_ctx: u32,
+    stop: Vec<&'static str>,
+}
+
+impl Default for OllamaOptions {
+    fn default() -> Self {
+        Self {
+            temperature: 0.6,
+            top_p: 0.9,
+            top_k: 40,
+            repeat_penalty: 1.15,
+            repeat_last_n: 64,
+            num_ctx: 2048,
+            stop: vec!["<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|im_start|>"],
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,17 +153,14 @@ impl OllamaClient {
             .unwrap_or_default()
     }
 
-    /// Non-streaming chat completion tuned for low-RAM dual-core CPUs (num_ctx = 2048).
+    /// Non-streaming chat completion tuned for small local models on low-RAM CPUs (num_ctx = 2048).
     pub async fn chat(&self, model: &str, messages: Vec<ChatTurn>) -> Result<String, String> {
         let url = format!("{}/api/chat", self.base_url);
         let body = OllamaChatRequest {
             model: model.to_string(),
             messages,
             stream: false,
-            options: OllamaOptions {
-                temperature: 0.6,
-                num_ctx: 2048,
-            },
+            options: OllamaOptions::default(),
         };
 
         let resp = self
@@ -166,12 +182,8 @@ impl OllamaClient {
             .await
             .map_err(|e| format!("Failed to parse Ollama response: {e}"))?;
         let _ = parsed.done;
-        Ok(parsed
-            .message
-            .map(|m| m.content)
-            .unwrap_or_default()
-            .trim()
-            .to_string())
+        let raw = parsed.message.map(|m| m.content).unwrap_or_default();
+        Ok(crate::prompt::sanitize_assistant_reply(&raw))
     }
 
     /// Starts a streaming NDJSON chat request and returns raw byte chunks from Ollama.
@@ -185,10 +197,7 @@ impl OllamaClient {
             model: model.to_string(),
             messages,
             stream: true,
-            options: OllamaOptions {
-                temperature: 0.6,
-                num_ctx: 2048,
-            },
+            options: OllamaOptions::default(),
         };
 
         let resp = self

@@ -62,6 +62,181 @@ pub fn build_search_url(platform: &str, query: &str) -> Option<String> {
     }
 }
 
+/// Intercepts English & Hinglish image-generation intents before the text LLM so small local
+/// models never hallucinate fake Unsplash/stock markdown image URLs.
+pub fn parse_image_command(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let lc = text.to_lowercase();
+    if lc.is_empty() {
+        return None;
+    }
+
+    // Avoid hijacking informational questions or search commands
+    if lc.starts_with("what is ")
+        || lc.starts_with("how to ")
+        || lc.starts_with("explain ")
+        || lc.starts_with("open ")
+        || lc.contains("youtube")
+        || lc.contains("google")
+        || lc.contains("instagram")
+    {
+        return None;
+    }
+
+    let strip_leading_article = |s: &str| -> String {
+        let slc = s.to_lowercase();
+        for art in ["of ", "showing ", "for ", "with ", "a ", "an ", "the ", "ek ", "ki ", "ka ", "ke "] {
+            if slc.starts_with(art) {
+                return s[art.len()..].trim().to_string();
+            }
+        }
+        s.trim().to_string()
+    };
+
+    let clean_prompt = |raw_p: &str| -> Option<String> {
+        let mut p = clean_phrase(raw_p);
+        for _ in 0..3 {
+            let next = strip_leading_article(&p);
+            if next == p {
+                break;
+            }
+            p = next;
+        }
+        if p.is_empty() || p.to_lowercase().starts_with("about ") {
+            None
+        } else {
+            Some(p)
+        }
+    };
+
+    // Strip polite prefixes
+    let mut base = text;
+    let base_lc = base.to_lowercase();
+    for pol in ["please ", "pls ", "can you ", "could you "] {
+        if base_lc.starts_with(pol) {
+            base = base[pol.len()..].trim();
+            break;
+        }
+    }
+    let blc = base.to_lowercase();
+
+    // English: "generate/create/make/render/produce (me) (a/an) image/photo/pic/art/wallpaper ..."
+    let verbs = ["generate ", "create ", "make ", "render ", "produce "];
+    let nouns = ["image", "picture", "photo", "pic", "artwork", "art", "wallpaper", "illustration"];
+    for verb in verbs {
+        if blc.starts_with(verb) {
+            let mut rest = base[verb.len()..].trim();
+            let mut rlc = rest.to_lowercase();
+            for filler in ["me ", "an ", "a ", "the "] {
+                if rlc.starts_with(filler) {
+                    rest = rest[filler.len()..].trim();
+                    rlc = rest.to_lowercase();
+                }
+            }
+            for noun in nouns {
+                if rlc.starts_with(noun) {
+                    let after = rest[noun.len()..].trim();
+                    if after.is_empty() || after.starts_with(':') || after.starts_with(' ') {
+                        let candidate = after.trim_start_matches(':').trim();
+                        if !candidate.is_empty() {
+                            return clean_prompt(candidate);
+                        }
+                    }
+                    // Also handle `blc` exact space boundary already stripped by `.trim()`
+                    let after_raw = &rest[noun.len()..];
+                    if after_raw.starts_with(' ') || after_raw.starts_with(':') {
+                        return clean_prompt(after_raw.trim_start_matches(':'));
+                    }
+                }
+            }
+        }
+    }
+
+    // English: "draw/paint/sketch (me) (a/an/the) <prompt>"
+    for dverb in ["draw ", "paint ", "sketch "] {
+        if blc.starts_with(dverb) {
+            let mut rest = base[dverb.len()..].trim();
+            let mut rlc = rest.to_lowercase();
+            for filler in ["me ", "an ", "a ", "the "] {
+                if rlc.starts_with(filler) {
+                    rest = rest[filler.len()..].trim();
+                    rlc = rest.to_lowercase();
+                }
+            }
+            if !rest.is_empty()
+                && !matches!(rlc.as_str(), "conclusion" | "a conclusion" | "attention" | "blank" | "a blank")
+            {
+                return clean_prompt(rest);
+            }
+        }
+    }
+
+    // Hinglish prefix: "banao (ek) photo/image/pic/tasveer/wallpaper ..." / "(ek) photo banao ..."
+    let hi_nouns = ["photo", "image", "pic", "tasveer", "wallpaper"];
+    let hi_verbs = ["banao ", "banado ", "bna do ", "generate karo "];
+    for hv in hi_verbs {
+        if blc.starts_with(hv) {
+            let mut rest = base[hv.len()..].trim();
+            if rest.to_lowercase().starts_with("ek ") {
+                rest = rest[3..].trim();
+            }
+            let rlc = rest.to_lowercase();
+            for hn in hi_nouns {
+                if rlc.starts_with(hn) {
+                    let after = &rest[hn.len()..];
+                    if after.starts_with(' ') || after.starts_with(':') {
+                        return clean_prompt(after.trim_start_matches(':'));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut stripped_ek = base;
+    if blc.starts_with("ek ") {
+        stripped_ek = base[3..].trim();
+    }
+    let slc = stripped_ek.to_lowercase();
+    for hn in hi_nouns {
+        if slc.starts_with(hn) {
+            let after_noun = stripped_ek[hn.len()..].trim();
+            let an_lc = after_noun.to_lowercase();
+            for hv in ["banao", "banado", "bna do", "generate karo"] {
+                if an_lc.starts_with(hv) {
+                    let after_verb = &after_noun[hv.len()..];
+                    if after_verb.starts_with(' ') || after_verb.starts_with(':') {
+                        return clean_prompt(after_verb.trim_start_matches(':'));
+                    }
+                }
+            }
+        }
+    }
+
+    // Hinglish suffix: "(ek) <prompt> [ki/ka/ke] photo/image/pic/tasveer/wallpaper banao"
+    for hv in [" banao", " banado", " bna do", " generate karo"] {
+        if slc.ends_with(hv) {
+            let before_verb = stripped_ek[..stripped_ek.len() - hv.len()].trim();
+            let bv_lc = before_verb.to_lowercase();
+            for hn in hi_nouns {
+                let pat = format!(" {hn}");
+                if bv_lc.ends_with(&pat) {
+                    let mut subject = before_verb[..before_verb.len() - pat.len()].trim();
+                    let sub_lc = subject.to_lowercase();
+                    for conn in [" ki", " ka", " ke"] {
+                        if sub_lc.ends_with(conn) {
+                            subject = subject[..subject.len() - conn.len()].trim();
+                            break;
+                        }
+                    }
+                    return clean_prompt(subject);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Smart chained multi-step parser supporting English & Hinglish connectors
 /// (`and`, `then`, `ke baad`, `aur`, `par`, `me`, `mein`).
 pub fn parse_pc_intents(input: &str) -> Vec<ActionRequest> {

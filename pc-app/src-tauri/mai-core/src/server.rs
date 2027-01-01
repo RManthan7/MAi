@@ -23,9 +23,9 @@ use crate::file_share::{
 };
 use crate::files::search_user_files;
 use crate::image_gen::{detect_local_image_engine, generate_local_image, ImageGenRequest};
-use crate::intent_parser::parse_pc_intents;
+use crate::intent_parser::{parse_image_command, parse_pc_intents};
 use crate::ollama::{ChatTurn, OllamaClient};
-use crate::prompt::{build_system_prompt, match_instant_greeting};
+use crate::prompt::{build_system_prompt, match_instant_greeting, sanitize_assistant_reply, IMAGE_OFFLINE_MSG};
 use crate::web_search::{
     format_web_context_for_llm, needs_web_search, perform_web_lookup, WebSource,
 };
@@ -300,6 +300,53 @@ async fn chat_handler(
     let persona = payload.persona.unwrap_or(cfg.persona);
     let language = payload.language.unwrap_or(cfg.language);
 
+    // 0. Intercept image-generation intents before the text LLM (prevents fake Unsplash links!)
+    if let Some(img_prompt) = parse_image_command(&user_msg) {
+        let status = detect_local_image_engine().await;
+        if !status.online {
+            return Json(ChatResponse {
+                reply: IMAGE_OFFLINE_MSG.to_string(),
+                model: "image-studio".to_string(),
+                action_executed: None,
+                actions_executed: Vec::new(),
+                sources: Vec::new(),
+                done: true,
+            })
+            .into_response();
+        }
+        let enhanced = format!(
+            "{img_prompt}, highly detailed, cinematic lighting, crisp focus, sharp composition"
+        );
+        let gen = generate_local_image(
+            &state.data_dir,
+            &ImageGenRequest {
+                prompt: enhanced,
+                negative_prompt: String::new(),
+                width: 512,
+                height: 512,
+                steps: 20,
+            },
+        )
+        .await;
+        let reply = if gen.ok {
+            format!(
+                "Image generated ({}): \"{}\" (saved as {}). Image Studio / Shared Files mein open aur preview kar sakte ho.",
+                gen.backend, img_prompt, gen.filename
+            )
+        } else {
+            gen.message
+        };
+        return Json(ChatResponse {
+            reply,
+            model: "image-studio".to_string(),
+            action_executed: None,
+            actions_executed: Vec::new(),
+            sources: Vec::new(),
+            done: true,
+        })
+        .into_response();
+    }
+
     // 1. Check fast offline chained command router first
     let intents = parse_pc_intents(&user_msg);
     if !intents.is_empty() {
@@ -401,7 +448,7 @@ async fn chat_handler(
 
     let memory_on = payload.memory_enabled.unwrap_or(cfg.memory_enabled);
     let recalled = if memory_on {
-        state.db.recall_notes_for_prompt(&user_msg, 5).unwrap_or_default()
+        state.db.recall_notes_for_prompt(&user_msg, 2).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -414,7 +461,7 @@ async fn chat_handler(
         &recalled,
     );
     if memory_on {
-        system_prompt.push_str(&state.db.recall_for_prompt(&user_msg, None, 5));
+        system_prompt.push_str(&state.db.recall_for_prompt(&user_msg, None, 2));
     }
     let sources = if let Some(ref wl) = web_lookup {
         system_prompt.push_str(&format_web_context_for_llm(wl));
@@ -427,8 +474,13 @@ async fn chat_handler(
         role: "system".to_string(),
         content: system_prompt,
     }];
-    let start = payload.history.len().saturating_sub(8);
-    turns.extend(payload.history[start..].iter().cloned());
+    let filtered_hist: Vec<ChatTurn> = payload
+        .history
+        .into_iter()
+        .filter(|h| (h.role == "user" || h.role == "assistant") && !h.content.trim().is_empty())
+        .collect();
+    let start = filtered_hist.len().saturating_sub(4);
+    turns.extend(filtered_hist.into_iter().skip(start));
     turns.push(ChatTurn {
         role: "user".to_string(),
         content: user_msg,
@@ -436,7 +488,7 @@ async fn chat_handler(
 
     match state.ollama.chat(&model, turns).await {
         Ok(reply) => Json(ChatResponse {
-            reply,
+            reply: sanitize_assistant_reply(&reply),
             model,
             action_executed: None,
             actions_executed: Vec::new(),
@@ -1011,5 +1063,48 @@ mod tests {
 
         assert!(db.delete_conversation(&c1.id).unwrap());
         assert_eq!(db.search_memories("ArcReactor77", 5).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn image_intent_and_reply_sanitization() {
+        assert_eq!(parse_image_command("generate image of a white horse").as_deref(), Some("white horse"));
+        assert_eq!(
+            parse_image_command("create an image of a sunset and mountains").as_deref(),
+            Some("sunset and mountains")
+        );
+        assert_eq!(parse_image_command("draw a futuristic car").as_deref(), Some("futuristic car"));
+        assert_eq!(parse_image_command("banao photo white horse").as_deref(), Some("white horse"));
+        assert_eq!(parse_image_command("ek white horse ki photo banao").as_deref(), Some("white horse"));
+        assert!(parse_image_command("what is image generation").is_none());
+        assert!(parse_image_command("open YouTube and search drawing tutorial").is_none());
+        assert!(parse_image_command("create a note about images").is_none());
+        assert!(parse_image_command("create an article").is_none());
+
+        assert_eq!(
+            sanitize_assistant_reply("Hello ji!<|im_end|><|endoftext|>garbage"),
+            "Hello ji!"
+        );
+        let img_stripped = sanitize_assistant_reply("![White Horse](https://images.unsplash.com/photo-123)");
+        assert!(!img_stripped.contains("unsplash.com"));
+        assert!(img_stripped.contains("Image Studio"));
+
+        let notes = vec![
+            Note {
+                id: "1".into(), title: "N1".into(), content: "a".repeat(300),
+                category: "note".into(), pinned: false, created_at: 0, updated_at: 0, deleted: false,
+            },
+            Note {
+                id: "2".into(), title: "N2".into(), content: "b".repeat(300),
+                category: "note".into(), pinned: false, created_at: 0, updated_at: 0, deleted: false,
+            },
+            Note {
+                id: "3".into(), title: "N3".into(), content: "SHOULD_NOT_APPEAR".into(),
+                category: "note".into(), pinned: false, created_at: 0, updated_at: 0, deleted: false,
+            },
+        ];
+        let prompt = build_system_prompt(Persona::Jarvis, "", Language::Hinglish, ReplyLength::Short, &notes);
+        assert!(prompt.contains("do NOT repeat"));
+        assert!(prompt.contains("Never output fake image URLs"));
+        assert!(!prompt.contains("SHOULD_NOT_APPEAR"));
     }
 }

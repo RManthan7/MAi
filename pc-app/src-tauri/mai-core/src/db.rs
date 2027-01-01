@@ -777,12 +777,12 @@ impl Database {
         if top.is_empty() {
             return String::new();
         }
-        let mut sb = String::from("\n\nExact Word-by-Word Recalled Memory (SQLite FTS5):");
+        let mut sb = String::from("\nMemory:");
         for h in top {
             let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(h.created_at)
                 .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_default();
-            let snippet: String = h.content.chars().take(240).collect();
+            let snippet: String = h.content.chars().take(120).collect();
             let label = if h.entity_type == "note" { "NOTE" } else { "CHAT" };
             sb.push_str(&format!("\n- [{label} • {ts}] {}: \"{}\"", h.title, snippet));
         }

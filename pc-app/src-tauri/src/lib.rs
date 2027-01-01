@@ -13,9 +13,11 @@ use mai_core::image_gen::{
     detect_local_image_engine, generate_local_image, ImageEngineStatus, ImageGenRequest,
     ImageGenResult,
 };
-use mai_core::intent_parser::parse_pc_intents;
+use mai_core::intent_parser::{parse_image_command, parse_pc_intents};
 use mai_core::ollama::{ChatTurn, OllamaClient, OllamaModel};
-use mai_core::prompt::{build_system_prompt, match_instant_greeting};
+use mai_core::prompt::{
+    build_system_prompt, match_instant_greeting, sanitize_assistant_reply, IMAGE_OFFLINE_MSG,
+};
 use mai_core::server::start_server;
 use mai_core::web_search::{
     format_web_context_for_llm, needs_web_search, perform_web_lookup, WebLookupResult, WebSource,
@@ -299,6 +301,53 @@ async fn send_chat_stream(
     state.db.add_message_in_conversation(&conv_id, "user", &trimmed, "local", "[]")?;
     let cfg = state.get_config();
 
+    // 0. Intercept image-generation intents before the text LLM (prevents fake Unsplash links!)
+    if let Some(img_prompt) = parse_image_command(&trimmed) {
+        let status = detect_local_image_engine().await;
+        let reply = if !status.online {
+            IMAGE_OFFLINE_MSG.to_string()
+        } else {
+            let enhanced = format!(
+                "{img_prompt}, highly detailed, cinematic lighting, crisp focus, sharp composition"
+            );
+            let gen = generate_local_image(
+                &state.data_dir,
+                &ImageGenRequest {
+                    prompt: enhanced,
+                    negative_prompt: String::new(),
+                    width: 512,
+                    height: 512,
+                    steps: 20,
+                },
+            )
+            .await;
+            if gen.ok {
+                format!(
+                    "Image generated ({}): \"{}\" (saved as {}). Image Studio / Shared Files mein open aur preview kar sakte ho.",
+                    gen.backend, img_prompt, gen.filename
+                )
+            } else {
+                gen.message
+            }
+        };
+        state.db.add_message_in_conversation(&conv_id, "assistant", &reply, "image-studio", "[]")?;
+        let _ = app.emit(
+            "mai-chat-chunk",
+            StreamChunkEvent {
+                request_id,
+                delta: reply.clone(),
+                done: true,
+                model: "image-studio".to_string(),
+            },
+        );
+        return Ok(ChatSendResult {
+            reply,
+            model: "image-studio".to_string(),
+            action_executed: None,
+            sources: Vec::new(),
+        });
+    }
+
     // 1. Check fast offline chained action router first
     let intents = parse_pc_intents(&trimmed);
     if !intents.is_empty() {
@@ -411,7 +460,7 @@ async fn send_chat_stream(
     }
 
     let recalled = if cfg.memory_enabled {
-        state.db.recall_notes_for_prompt(&trimmed, 5).unwrap_or_default()
+        state.db.recall_notes_for_prompt(&trimmed, 2).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -424,7 +473,7 @@ async fn send_chat_stream(
         &recalled,
     );
     if cfg.memory_enabled {
-        system_prompt.push_str(&state.db.recall_for_prompt(&trimmed, Some(&conv_id), 5));
+        system_prompt.push_str(&state.db.recall_for_prompt(&trimmed, Some(&conv_id), 2));
     }
     let sources = if let Some(ref wl) = web_lookup_res {
         system_prompt.push_str(&format_web_context_for_llm(wl));
@@ -443,13 +492,19 @@ async fn send_chat_stream(
     } else {
         &[]
     };
-    for m in hist_slice.iter().rev().take(8).rev() {
-        if m.role == "user" || m.role == "assistant" {
-            turns.push(ChatTurn {
-                role: m.role.clone(),
-                content: m.content.clone(),
-            });
-        }
+    let clean_hist: Vec<&ChatMessage> = hist_slice
+        .iter()
+        .filter(|m| {
+            (m.role == "user" || m.role == "assistant")
+                && !matches!(m.source.as_str(), "status" | "stopped" | "image-studio" | "action")
+                && !m.content.trim().is_empty()
+        })
+        .collect();
+    for m in clean_hist.into_iter().rev().take(4).rev() {
+        turns.push(ChatTurn {
+            role: m.role.clone(),
+            content: m.content.chars().take(320).collect(),
+        });
     }
     turns.push(ChatTurn {
         role: "user".to_string(),
@@ -504,7 +559,7 @@ async fn send_chat_stream(
         }
     }
 
-    let final_reply = full_reply.trim().to_string();
+    let final_reply = sanitize_assistant_reply(&full_reply);
     let srcs_json = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".into());
     state.db.add_message_in_conversation(&conv_id, "assistant", &final_reply, &model, &srcs_json)?;
     Ok(ChatSendResult {
