@@ -145,8 +145,8 @@ async fn get_image_engine_status() -> ImageEngineStatus {
 async fn generate_image_local(
     state: State<'_, Arc<MaiState>>,
     req: ImageGenRequest,
-) -> ImageGenResult {
-    generate_local_image(&state.data_dir, &req).await
+) -> Result<ImageGenResult, String> {
+    Ok(generate_local_image(&state.data_dir, &req).await)
 }
 
 #[tauri::command]
