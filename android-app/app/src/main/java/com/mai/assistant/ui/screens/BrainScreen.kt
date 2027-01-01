@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -39,10 +40,13 @@ import androidx.compose.ui.unit.sp
 import com.mai.assistant.data.AppLanguage
 import com.mai.assistant.data.ComputeMode
 import com.mai.assistant.data.MaiSettings
+import com.mai.assistant.data.ModelDownloadState
 import com.mai.assistant.data.PcHealth
 import com.mai.assistant.data.Persona
+import com.mai.assistant.data.RecommendedModel
 import com.mai.assistant.data.ReplyLength
 import com.mai.assistant.engine.LocalModelManager
+import com.mai.assistant.engine.ModelDownloader
 import com.mai.assistant.ui.components.MaiCard
 import com.mai.assistant.ui.components.SectionLabel
 import com.mai.assistant.ui.components.bounceClick
@@ -54,9 +58,12 @@ fun BrainScreen(
     settings: MaiSettings,
     pcHealth: PcHealth,
     isNativeGgufReady: Boolean,
+    downloadState: ModelDownloadState,
     onSave: (MaiSettings) -> Unit,
     onPickGguf: (Uri) -> Unit,
     onClearGguf: () -> Unit,
+    onDownloadModel: (RecommendedModel) -> Unit,
+    onCancelDownload: () -> Unit,
     onTestPc: () -> Unit,
 ) {
     var draft by remember(settings) { mutableStateOf(settings) }
@@ -115,88 +122,119 @@ fun BrainScreen(
             }
         }
 
-        item { SectionLabel("Language & Reply Length") }
+        item { SectionLabel("Language, Voice Loop & Memory") }
         item {
             MaiCard {
                 Text("Language", color = MaiColors.TextMuted, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppLanguage.entries.forEach { lang ->
-                        ChoiceChip(
-                            text = lang.label,
-                            selected = draft.language == lang,
-                            onClick = { draft = draft.copy(language = lang) },
-                        )
+                        ChoiceChip(text = lang.label, selected = draft.language == lang) {
+                            draft = draft.copy(language = lang)
+                        }
                     }
                 }
                 Text("Reply Length", color = MaiColors.TextMuted, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReplyLength.entries.forEach { len ->
-                        ChoiceChip(
-                            text = len.label,
-                            selected = draft.replyLength == len,
-                            onClick = { draft = draft.copy(replyLength = len) },
-                        )
+                        ChoiceChip(text = len.label, selected = draft.replyLength == len) {
+                            draft = draft.copy(replyLength = len)
+                        }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Local Memory Recall", color = MaiColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("Include pinned/recent SQLite notes", color = MaiColors.TextMuted, fontSize = 11.5.sp)
-                    }
-                    Switch(
-                        checked = draft.memoryEnabled,
-                        onCheckedChange = { draft = draft.copy(memoryEnabled = it) },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Voice Replies (TTS)", color = MaiColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("Read MAi responses aloud", color = MaiColors.TextMuted, fontSize = 11.5.sp)
-                    }
-                    Switch(
-                        checked = draft.voiceReplyEnabled,
-                        onCheckedChange = { draft = draft.copy(voiceReplyEnabled = it) },
-                    )
-                }
+                ToggleItem(
+                    title = "Local Memory Recall",
+                    subtitle = "Include pinned/recent SQLite notes",
+                    checked = draft.memoryEnabled,
+                    onCheckedChange = { draft = draft.copy(memoryEnabled = it) },
+                )
+                ToggleItem(
+                    title = "Voice Replies (TTS)",
+                    subtitle = "ON by default — speak replies offline",
+                    checked = draft.voiceReplyEnabled,
+                    onCheckedChange = { draft = draft.copy(voiceReplyEnabled = it) },
+                )
+                ToggleItem(
+                    title = "Auto-Listen after Reply",
+                    subtitle = "Continuous hands-free JARVIS conversation loop",
+                    checked = draft.autoListenAfterReply,
+                    onCheckedChange = { draft = draft.copy(autoListenAfterReply = it) },
+                )
             }
         }
 
-        item { SectionLabel("Separate Local Model Engine (.gguf)") }
+        item { SectionLabel("1-Tap Local .gguf Model Downloader & Picker") }
         item {
             MaiCard {
                 Text(
-                    "Model weights stay in a persistent user folder — updating the APK never re-downloads 1 GB files.",
+                    "APK stays tiny (~9 MB). Downloaded models persist in your external models folder across APK updates.",
                     color = MaiColors.TextMuted,
                     fontSize = 12.sp,
                 )
+
                 if (draft.ggufUri.isNotBlank()) {
                     Text(
-                        "${draft.ggufName} • ${LocalModelManager.formatSize(draft.ggufSizeBytes)} • GGUF v${draft.ggufVersion}",
+                        "Active: ${draft.ggufName} • ${LocalModelManager.formatSize(draft.ggufSizeBytes)} • GGUF v${draft.ggufVersion}",
                         color = MaiColors.Cyan,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
                         if (isNativeGgufReady) "llama.cpp native runner: READY"
-                        else "File verified! Add libmai_llama.so (llama.cpp JNI) for local generation, or use PC Link.",
+                        else "Verified & saved! Add libmai_llama.so (llama.cpp JNI) for local token generation, or use PC Link.",
                         color = MaiColors.TextMuted,
                         fontSize = 11.5.sp,
                     )
-                } else {
-                    Text(
-                        "No .gguf file selected (recommended: Qwen2.5-1.5B-Instruct-Q4_K_M.gguf or Llama-3.2-1B-Instruct).",
-                        color = MaiColors.Warning,
-                        fontSize = 12.sp,
-                    )
                 }
+
+                ModelDownloader.RECOMMENDED_MODELS.forEach { rec ->
+                    val isThisDownloading = downloadState.active && downloadState.modelId == rec.id
+                    val isThisPaused = !downloadState.active && downloadState.paused && downloadState.modelId == rec.id
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaiColors.Bar)
+                            .border(1.dp, MaiColors.Border, RoundedCornerShape(10.dp))
+                            .padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(rec.label, color = MaiColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("${rec.approxSize} • ${rec.description}", color = MaiColors.TextMuted, fontSize = 11.sp)
+                            }
+                            if (isThisDownloading) {
+                                TextButton(onClick = onCancelDownload) {
+                                    Text("Cancel", color = MaiColors.Danger, fontSize = 12.sp)
+                                }
+                            } else {
+                                OutlinedButton(onClick = { onDownloadModel(rec) }) {
+                                    Text(if (isThisPaused) "Resume" else "Download", color = MaiColors.Cyan, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        if (isThisDownloading || isThisPaused) {
+                            val doneMb = downloadState.downloadedBytes / (1024.0 * 1024.0)
+                            val totMb = downloadState.totalBytes / (1024.0 * 1024.0)
+                            LinearProgressIndicator(
+                                progress = { (downloadState.percent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = MaiColors.Cyan,
+                                trackColor = MaiColors.Card,
+                            )
+                            Text(
+                                "%.1f / %.1f MB (%d%% • %.2f MB/s)".format(doneMb, totMb, downloadState.percent, downloadState.speedMbps),
+                                color = MaiColors.Cyan,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { docPicker.launch(arrayOf("*/*")) },
@@ -221,11 +259,9 @@ fun BrainScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ComputeMode.entries.forEach { mode ->
-                        ChoiceChip(
-                            text = mode.label,
-                            selected = draft.computeMode == mode,
-                            onClick = { draft = draft.copy(computeMode = mode) },
-                        )
+                        ChoiceChip(text = mode.label, selected = draft.computeMode == mode) {
+                            draft = draft.copy(computeMode = mode)
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -273,6 +309,21 @@ fun BrainScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToggleItem(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = MaiColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaiColors.TextMuted, fontSize = 11.5.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

@@ -13,6 +13,7 @@ interface BrainLinkViewProps {
 const PERSONAS: { id: Persona; label: string; desc: string }[] = [
   { id: "friendly_girl", label: "Friendly Girl (Best Friend)", desc: "Warm, casual, supportive tone" },
   { id: "jarvis", label: "JARVIS (Smart & Crisp)", desc: "Sharp, polite, futuristic butler" },
+  { id: "friday", label: "FRIDAY (Tactical & Witty)", desc: "Brisk, mission-ready co-pilot" },
   { id: "professional", label: "Professional Assistant", desc: "Direct, to-the-point" },
   { id: "teacher", label: "Teacher / Mentor", desc: "Step-by-step simple explanations" },
 ];

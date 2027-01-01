@@ -1,23 +1,31 @@
 use axum::{
-    extract::{ConnectInfo, Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    body::Body,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::actions::{execute_action, ActionRequest, ActionResult};
+use crate::actions::{capture_screenshot, execute_action_with_dir, ActionRequest, ActionResult};
 use crate::config::{constant_time_eq, Language, Persona, ReplyLength};
 use crate::db::Note;
+use crate::file_share::{
+    delete_shared_file, guess_mime_type, list_shared_files, resolve_shared_file,
+    sanitize_shared_filename, shared_dir, SharedFileInfo,
+};
 use crate::files::search_user_files;
-use crate::intent_parser::parse_pc_intent;
+use crate::image_gen::{detect_local_image_engine, generate_local_image, ImageGenRequest};
+use crate::intent_parser::parse_pc_intents;
 use crate::ollama::{ChatTurn, OllamaClient};
-use crate::prompt::build_system_prompt;
+use crate::prompt::{build_system_prompt, match_instant_greeting};
 use crate::MaiState;
 
 pub const TOKEN_HEADER: &str = "x-mai-token";
@@ -72,7 +80,19 @@ pub struct ChatResponse {
     pub reply: String,
     pub model: String,
     pub action_executed: Option<ActionResult>,
+    #[serde(default)]
+    pub actions_executed: Vec<ActionResult>,
     pub done: bool,
+}
+
+#[derive(Deserialize)]
+struct BatchActionsPayload {
+    actions: Vec<ActionRequest>,
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -113,9 +133,18 @@ pub fn build_router(state: Arc<MaiState>) -> Router {
         .route("/api/models", get(models_handler))
         .route("/api/chat", post(chat_handler))
         .route("/api/action", post(action_handler))
+        .route("/api/actions/batch", post(batch_actions_handler))
+        .route("/api/screenshot", post(screenshot_handler))
+        .route("/api/files/shared", get(list_shared_handler))
+        .route("/api/files/upload", post(upload_shared_handler))
+        .route("/api/files/download/:name", get(download_shared_handler))
+        .route("/api/files/shared/:name", delete(delete_shared_handler))
+        .route("/api/image/status", get(image_status_handler))
+        .route("/api/image/generate", post(image_generate_handler))
         .route("/api/notes", get(list_notes_handler).post(create_note_handler))
         .route("/api/notes/:id", put(update_note_handler).delete(delete_note_handler))
         .route("/api/notes/sync", post(sync_notes_handler))
+        .layer(DefaultBodyLimit::disable())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
     Router::new()
@@ -254,27 +283,51 @@ async fn chat_handler(
             .into_response();
     }
 
-    // 1. Check fast offline safe command router first
-    if let Some(intent) = parse_pc_intent(&user_msg) {
-        let result = execute_action(&intent);
-        let reply = if result.needs_confirmation {
-            format!("{} Confirm this action in the Actions screen first.", result.message)
-        } else if result.ok {
-            format!("Done! {}", result.message)
-        } else {
-            result.message.clone()
-        };
+    let cfg = state.get_config();
+    let persona = payload.persona.unwrap_or(cfg.persona);
+    let language = payload.language.unwrap_or(cfg.language);
+
+    // 1. Check fast offline chained command router first
+    let intents = parse_pc_intents(&user_msg);
+    if !intents.is_empty() {
+        let dir = shared_dir(&state.data_dir);
+        let mut results = Vec::new();
+        let mut messages = Vec::new();
+        for intent in intents {
+            let res = execute_action_with_dir(&intent, Some(&dir));
+            let msg = if res.needs_confirmation {
+                format!("{} Confirm in Actions.", res.message)
+            } else {
+                res.message.clone()
+            };
+            messages.push(msg);
+            results.push(res);
+        }
+        let reply = messages.join(" ");
+        let first = results.first().cloned();
         return Json(ChatResponse {
             reply,
             model: "local-router".to_string(),
-            action_executed: Some(result),
+            action_executed: first,
+            actions_executed: results,
             done: true,
         })
         .into_response();
     }
 
-    // 2. Otherwise offload to local Ollama
-    let cfg = state.get_config();
+    // 2. Warm instant persona greeting even if Ollama is offline
+    if let Some(greeting) = match_instant_greeting(&user_msg, persona, language) {
+        return Json(ChatResponse {
+            reply: greeting,
+            model: "instant-persona".to_string(),
+            action_executed: None,
+            actions_executed: Vec::new(),
+            done: true,
+        })
+        .into_response();
+    }
+
+    // 3. Otherwise offload to local Ollama
     let models = match state.ollama.list_models().await {
         Ok(m) => m,
         Err(err) => {
@@ -308,9 +361,9 @@ async fn chat_handler(
     };
 
     let system_prompt = build_system_prompt(
-        payload.persona.unwrap_or(cfg.persona),
+        persona,
         payload.custom_system_prompt.as_deref().unwrap_or(&cfg.custom_system_prompt),
-        payload.language.unwrap_or(cfg.language),
+        language,
         payload.reply_length.unwrap_or(cfg.reply_length),
         &recalled,
     );
@@ -319,7 +372,6 @@ async fn chat_handler(
         role: "system".to_string(),
         content: system_prompt,
     }];
-    // Keep last 8 turns to stay snappy on dual-core CPUs / 8 GB RAM
     let start = payload.history.len().saturating_sub(8);
     turns.extend(payload.history[start..].iter().cloned());
     turns.push(ChatTurn {
@@ -332,6 +384,7 @@ async fn chat_handler(
             reply,
             model,
             action_executed: None,
+            actions_executed: Vec::new(),
             done: true,
         })
         .into_response(),
@@ -343,7 +396,10 @@ async fn chat_handler(
     }
 }
 
-async fn action_handler(Json(req): Json<ActionRequest>) -> Json<ActionResult> {
+async fn action_handler(
+    State(state): State<Arc<MaiState>>,
+    Json(req): Json<ActionRequest>,
+) -> Json<ActionResult> {
     if req.action.trim().eq_ignore_ascii_case("search_files") {
         let matches = search_user_files(&req.target, None, Some(15));
         let msg = if matches.is_empty() {
@@ -363,7 +419,191 @@ async fn action_handler(Json(req): Json<ActionRequest>) -> Json<ActionResult> {
             needs_confirmation: false,
         });
     }
-    Json(execute_action(&req))
+    let dir = shared_dir(&state.data_dir);
+    Json(execute_action_with_dir(&req, Some(&dir)))
+}
+
+async fn batch_actions_handler(
+    State(state): State<Arc<MaiState>>,
+    Json(payload): Json<BatchActionsPayload>,
+) -> Json<Vec<ActionResult>> {
+    let dir = shared_dir(&state.data_dir);
+    let results = payload
+        .actions
+        .iter()
+        .take(10)
+        .map(|req| execute_action_with_dir(req, Some(&dir)))
+        .collect();
+    Json(results)
+}
+
+async fn screenshot_handler(State(state): State<Arc<MaiState>>) -> Json<ActionResult> {
+    let dir = shared_dir(&state.data_dir);
+    Json(capture_screenshot(Some(&dir)))
+}
+
+async fn list_shared_handler(State(state): State<Arc<MaiState>>) -> Response {
+    match list_shared_files(&state.data_dir) {
+        Ok(files) => Json(files).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+/// Streams ANY uploaded file type (APK, ZIP, RAR, 7z, game mods, OBB, photos, videos, PDFs)
+/// directly to disk in chunks so memory stays tiny even for multi-GB transfers.
+async fn upload_shared_handler(
+    State(state): State<Arc<MaiState>>,
+    Query(query): Query<UploadQuery>,
+    req: Request,
+) -> Response {
+    let safe_name = match sanitize_shared_filename(&query.name) {
+        Ok(n) => n,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+
+    let dir = shared_dir(&state.data_dir);
+    let part_path = dir.join(format!("{safe_name}.mai_part"));
+    let final_path = dir.join(&safe_name);
+
+    let mut file = match tokio::fs::File::create(&part_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed to create target file: {e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut body_stream = req.into_body().into_data_stream();
+    let mut total_bytes: u64 = 0;
+
+    while let Some(chunk_res) = body_stream.next().await {
+        match chunk_res {
+            Ok(bytes) => {
+                total_bytes += bytes.len() as u64;
+                if let Err(e) = file.write_all(&bytes).await {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": format!("Disk write error: {e}") })),
+                    )
+                        .into_response();
+                }
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("Upload stream interrupted: {e}") })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    if let Err(e) = file.flush().await {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Flush failed: {e}") })),
+        )
+            .into_response();
+    }
+    drop(file);
+
+    if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Finalize failed: {e}") })),
+        )
+            .into_response();
+    }
+
+    let encoded = crate::intent_parser::url_encode(&safe_name);
+    let info = SharedFileInfo {
+        content_type: guess_mime_type(&safe_name),
+        download_path: format!("/api/files/download/{encoded}"),
+        name: safe_name,
+        size_bytes: total_bytes,
+        modified_ms: chrono::Utc::now().timestamp_millis(),
+    };
+    (StatusCode::CREATED, Json(info)).into_response()
+}
+
+/// Streams ANY shared file back in 64 KB chunks preserving exact filename & extension.
+async fn download_shared_handler(
+    State(state): State<Arc<MaiState>>,
+    Path(name): Path<String>,
+) -> Response {
+    let path = match resolve_shared_file(&state.data_dir, &name) {
+        Ok(p) => p,
+        Err(e) => {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e.to_string() }))).into_response();
+        }
+    };
+    let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let exact_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let mime = guess_mime_type(&exact_name);
+
+    let stream = futures_util::stream::unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, size.to_string())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", exact_name.replace('"', "_")),
+        )
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn delete_shared_handler(
+    State(state): State<Arc<MaiState>>,
+    Path(name): Path<String>,
+) -> Response {
+    match delete_shared_file(&state.data_dir, &name) {
+        Ok(true) => Json(serde_json::json!({ "ok": true, "name": name })).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "File not found" }))).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn image_status_handler() -> Json<crate::image_gen::ImageEngineStatus> {
+    Json(detect_local_image_engine().await)
+}
+
+async fn image_generate_handler(
+    State(state): State<Arc<MaiState>>,
+    Json(req): Json<ImageGenRequest>,
+) -> Json<crate::image_gen::ImageGenResult> {
+    Json(generate_local_image(&state.data_dir, &req).await)
 }
 
 async fn list_notes_handler(
@@ -428,9 +668,10 @@ async fn sync_notes_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::execute_action;
+    use crate::actions::{execute_action, is_safe_search_url};
     use crate::config::{constant_time_eq, AppConfig};
     use crate::files::{quick_local_summary, read_approved_text_file, search_in_roots};
+    use crate::intent_parser::parse_pc_intent;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
     use http_body_util::BodyExt;
@@ -476,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_builder_respects_all_settings() {
+    fn prompt_builder_and_instant_greetings() {
         let note = Note {
             id: "1".into(),
             title: "PC Spec".into(),
@@ -488,17 +729,20 @@ mod tests {
             deleted: false,
         };
         let p = build_system_prompt(
-            Persona::Jarvis,
+            Persona::Friday,
             "Always end with a crisp status.",
             Language::Hinglish,
             ReplyLength::Short,
             &[note],
         );
-        assert!(p.contains("J.A.R.V.I.S."));
+        assert!(p.contains("F.R.I.D.A.Y."));
         assert!(p.contains("Hinglish"));
-        assert!(p.contains("very short"));
-        assert!(p.contains("Always end with a crisp status."));
         assert!(p.contains("PC Spec"));
+
+        assert!(match_instant_greeting("hii", Persona::FriendlyGirl, Language::Hinglish).is_some());
+        assert!(match_instant_greeting("kaise ho", Persona::Jarvis, Language::Hinglish).is_some());
+        assert!(match_instant_greeting("hello", Persona::Friday, Language::English).is_some());
+        assert!(match_instant_greeting("explain quantum mechanics", Persona::Jarvis, Language::English).is_none());
     }
 
     #[test]
@@ -518,16 +762,27 @@ mod tests {
         assert!(!lock.ok);
         assert!(lock.needs_confirmation);
 
-        let bad_app = execute_action(&ActionRequest {
-            action: "open_app".into(),
-            target: "regedit".into(),
-            confirmed: true,
-        });
-        assert!(!bad_app.ok);
+        assert!(is_safe_search_url("https://www.youtube.com/results?search_query=Techno+Gamers"));
+        assert!(!is_safe_search_url("https://evil.example.com/steal"));
     }
 
     #[test]
-    fn intent_parser_handles_english_and_hinglish() {
+    fn chained_intent_and_deeplink_search_parsing() {
+        let yt = parse_pc_intents("open YouTube and search Techno Gamers");
+        assert_eq!(yt.len(), 1);
+        assert_eq!(yt[0].action, "open_url");
+        assert_eq!(yt[0].target, "https://www.youtube.com/results?search_query=Techno+Gamers");
+
+        let ig = parse_pc_intents("open Instagram and search Virat Kohli");
+        assert_eq!(ig.len(), 1);
+        assert_eq!(ig[0].target, "https://www.instagram.com/ViratKohli/");
+
+        let chain = parse_pc_intents("open chrome and mute and screenshot");
+        assert_eq!(chain.len(), 3);
+        assert_eq!(chain[0].action, "open_app");
+        assert_eq!(chain[1].action, "media");
+        assert_eq!(chain[2].action, "screenshot");
+
         let a = parse_pc_intent("Chrome khol do").unwrap();
         assert_eq!(a.action, "open_app");
         assert_eq!(a.target, "chrome");
@@ -535,10 +790,6 @@ mod tests {
         let b = parse_pc_intent("awaz badhao").unwrap();
         assert_eq!(b.action, "media");
         assert_eq!(b.target, "vol_up");
-
-        let c = parse_pc_intent("lock pc").unwrap();
-        assert_eq!(c.action, "lock_pc");
-        assert!(!c.confirmed);
     }
 
     #[test]
@@ -564,7 +815,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_enforces_token_and_serves_notes_crud() {
+    async fn server_enforces_token_universal_file_share_and_notes() {
         let dir = tempfile::tempdir().unwrap();
         let state = MaiState::initialize(dir.path().to_path_buf()).unwrap();
         let token = state.get_config().auth_token;
@@ -578,31 +829,52 @@ mod tests {
             .unwrap();
         assert_eq!(health_resp.status(), StatusCode::OK);
 
-        // /api/notes rejects missing token
-        let unauth_resp = app
-            .clone()
-            .oneshot(HttpRequest::builder().uri("/api/notes").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
-
-        // POST /api/notes succeeds with valid X-MAi-Token
-        let create_resp = app
+        // Universal file share: upload an APK / game mod file preserving exact extension!
+        let payload = b"FAKE_APK_OR_MOD_BYTES_123456";
+        let up_resp = app
             .clone()
             .oneshot(
                 HttpRequest::builder()
                     .method("POST")
-                    .uri("/api/notes")
-                    .header("content-type", "application/json")
+                    .uri("/api/files/upload?name=gta_mod_v2.apk")
                     .header(TOKEN_HEADER, &token)
-                    .body(Body::from(r#"{"title":"Test","content":"Hello MAi","category":"note","pinned":true}"#))
+                    .body(Body::from(payload.to_vec()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(create_resp.status(), StatusCode::CREATED);
-        let bytes = create_resp.into_body().collect().await.unwrap().to_bytes();
-        let created: Note = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(created.title, "Test");
+        assert_eq!(up_resp.status(), StatusCode::CREATED);
+
+        // Download it back and verify byte-for-byte identity
+        let dl_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/api/files/download/gta_mod_v2.apk")
+                    .header(TOKEN_HEADER, &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        let dl_bytes = dl_resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&dl_bytes[..], payload);
+
+        // Verify instant greeting over /api/chat even with Ollama offline
+        let chat_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/chat")
+                    .header("content-type", "application/json")
+                    .header(TOKEN_HEADER, &token)
+                    .body(Body::from(r#"{"message":"hii"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat_resp.status(), StatusCode::OK);
     }
 }

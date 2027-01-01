@@ -1,5 +1,8 @@
 package com.mai.assistant.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -27,7 +37,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mai.assistant.actions.MaiAccessibilityService
 import com.mai.assistant.actions.MobileCommand
+import com.mai.assistant.data.ImageEngineStatus
+import com.mai.assistant.data.SharedFileItem
+import com.mai.assistant.data.TransferProgress
+import com.mai.assistant.ui.components.MaiCard
 import com.mai.assistant.ui.components.SectionLabel
 import com.mai.assistant.ui.components.bounceClick
 import com.mai.assistant.ui.theme.MaiColors
@@ -36,11 +51,39 @@ import com.mai.assistant.ui.theme.MaiColors
 fun ActionsScreen(
     torchOn: Boolean,
     pcReachable: Boolean,
+    sharedFiles: List<SharedFileItem>,
+    transferProgress: TransferProgress,
+    imageStatus: ImageEngineStatus,
     onMobileCommand: (MobileCommand) -> Unit,
     onClipboardSummary: (String?) -> Unit,
     onRemotePcAction: (action: String, target: String, confirmed: Boolean) -> Unit,
+    onUploadAnyFile: (Uri) -> Unit,
+    onRefreshShared: () -> Unit,
+    onDownloadShared: (SharedFileItem) -> Unit,
+    onCancelTransfer: () -> Unit,
+    onOpenDownloaded: (String) -> Unit,
+    onShareDownloaded: (String) -> Unit,
+    onDetectImage: () -> Unit,
+    onGenerateImage: (String) -> Unit,
 ) {
     var confirmPcPower by remember { mutableStateOf<String?>(null) }
+    var imgPrompt by remember { mutableStateOf("") }
+
+    val anyFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) onUploadAnyFile(uri)
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = MaiColors.Cyan,
+        unfocusedBorderColor = MaiColors.Border,
+        focusedTextColor = MaiColors.TextPrimary,
+        unfocusedTextColor = MaiColors.TextPrimary,
+        focusedLabelColor = MaiColors.Cyan,
+        unfocusedLabelColor = MaiColors.TextMuted,
+        cursorColor = MaiColors.Cyan,
+    )
 
     LazyColumn(
         modifier = Modifier
@@ -49,21 +92,155 @@ fun ActionsScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item { SectionLabel("Phone Apps") }
+        item { SectionLabel("Universal File Share (Phone ↔ PC — Any File Type)") }
+        item {
+            MaiCard {
+                Text(
+                    "Send APKs, ZIPs, RARs, 7z, game mods, OBBs, photos, videos, PDFs — exact filenames preserved over port 48880.",
+                    color = MaiColors.TextMuted,
+                    fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { anyFilePicker.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaiColors.CyanDeep),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Send Any File", color = MaiColors.Bar, maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onRefreshShared, modifier = Modifier.weight(1f)) {
+                        Text("Refresh PC List", color = MaiColors.Cyan, maxLines = 1)
+                    }
+                }
+
+                if (transferProgress.active || transferProgress.completedPath != null) {
+                    val totalMb = transferProgress.totalBytes / (1024.0 * 1024.0)
+                    val doneMb = transferProgress.transferredBytes / (1024.0 * 1024.0)
+                    Text(
+                        text = if (transferProgress.active) {
+                            "${transferProgress.direction.uppercase()}: ${transferProgress.fileName} (${transferProgress.percent}% • %.1f/%.1f MB • %.1f MB/s)".format(
+                                doneMb, totalMb, transferProgress.speedMbps
+                            )
+                        } else {
+                            "Ready: ${transferProgress.fileName}"
+                        },
+                        color = MaiColors.Cyan,
+                        fontSize = 11.5.sp,
+                    )
+                    if (transferProgress.active) {
+                        LinearProgressIndicator(
+                            progress = { (transferProgress.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaiColors.Cyan,
+                            trackColor = MaiColors.Bar,
+                        )
+                        TextButton(onClick = onCancelTransfer) {
+                            Text("Cancel Transfer", color = MaiColors.Danger)
+                        }
+                    } else {
+                        transferProgress.completedPath?.let { path ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { onOpenDownloaded(path) }, modifier = Modifier.weight(1f)) {
+                                    Text("Open", color = MaiColors.Cyan)
+                                }
+                                OutlinedButton(onClick = { onShareDownloaded(path) }, modifier = Modifier.weight(1f)) {
+                                    Text("Share", color = MaiColors.Cyan)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (sharedFiles.isNotEmpty()) {
+                    sharedFiles.take(6).forEach { file ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaiColors.Bar)
+                                .border(1.dp, MaiColors.Border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(file.name, color = MaiColors.TextPrimary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "%.2f MB".format(file.sizeBytes / (1024.0 * 1024.0)),
+                                    color = MaiColors.TextMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            TextButton(onClick = { onDownloadShared(file) }) {
+                                Text("Save", color = MaiColors.Cyan, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { SectionLabel("Image Studio (Local Zero-API-Key)") }
+        item {
+            MaiCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (imageStatus.online) "Online: ${imageStatus.backend}" else "Offline (optional PC engine)",
+                        color = if (imageStatus.online) MaiColors.Success else MaiColors.TextMuted,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    TextButton(onClick = onDetectImage) {
+                        Text("Detect", color = MaiColors.Cyan, fontSize = 12.sp)
+                    }
+                }
+                Text(imageStatus.message, color = MaiColors.TextMuted, fontSize = 11.5.sp)
+                OutlinedTextField(
+                    value = imgPrompt,
+                    onValueChange = { imgPrompt = it },
+                    label = { Text("Image prompt (uses local A1111/ComfyUI)") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        if (imgPrompt.isNotBlank()) onGenerateImage(imgPrompt.trim())
+                    },
+                    enabled = imgPrompt.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaiColors.CyanDeep),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Generate on PC", color = MaiColors.Bar)
+                }
+            }
+        }
+
+        item { SectionLabel("JARVIS Control (Accessibility & Voice)") }
         item {
             TwoColRow(
-                left = ActionSpec("YouTube", "Launch app") { onMobileCommand(MobileCommand.OpenApp("youtube")) },
-                right = ActionSpec("WhatsApp", "Launch app") { onMobileCommand(MobileCommand.OpenApp("whatsapp")) },
+                left = ActionSpec(
+                    title = if (MaiAccessibilityService.isEnabled()) "Accessibility: ON" else "Enable Accessibility",
+                    subtitle = "Back/Home/Tap/Scroll",
+                    accent = MaiAccessibilityService.isEnabled(),
+                ) { onMobileCommand(MobileCommand.OpenPanel("accessibility")) },
+                right = ActionSpec("Read Screen", "Summarize visible UI") {
+                    onMobileCommand(MobileCommand.UiReadScreen)
+                },
             )
         }
         item {
             TwoColRow(
-                left = ActionSpec("Chrome", "Browser") { onMobileCommand(MobileCommand.OpenApp("chrome")) },
-                right = ActionSpec("Settings", "System settings") { onMobileCommand(MobileCommand.OpenPanel("settings")) },
+                left = ActionSpec("Scroll Up", "Accessibility gesture") { onMobileCommand(MobileCommand.UiScroll(true)) },
+                right = ActionSpec("Scroll Down", "Accessibility gesture") { onMobileCommand(MobileCommand.UiScroll(false)) },
             )
         }
 
-        item { SectionLabel("Hardware & Panels") }
+        item { SectionLabel("Phone Hardware, Volume & Media") }
         item {
             TwoColRow(
                 left = ActionSpec(
@@ -71,9 +248,19 @@ fun ActionsScreen(
                     subtitle = "Toggle torch",
                     accent = torchOn,
                 ) { onMobileCommand(MobileCommand.ToggleFlashlight(null)) },
-                right = ActionSpec("Battery / Storage", "Read status") {
-                    onMobileCommand(MobileCommand.DeviceStatus)
-                },
+                right = ActionSpec("Battery / Storage", "Read status") { onMobileCommand(MobileCommand.DeviceStatus) },
+            )
+        }
+        item {
+            TwoColRow(
+                left = ActionSpec("Volume +", "Raise media") { onMobileCommand(MobileCommand.SetVolume("up")) },
+                right = ActionSpec("Volume −", "Lower media") { onMobileCommand(MobileCommand.SetVolume("down")) },
+            )
+        }
+        item {
+            TwoColRow(
+                left = ActionSpec("Play / Pause", "Media control") { onMobileCommand(MobileCommand.MediaControl("play_pause")) },
+                right = ActionSpec("Brightness Panel", "Display settings") { onMobileCommand(MobileCommand.OpenPanel("brightness")) },
             )
         }
         item {
@@ -85,21 +272,15 @@ fun ActionsScreen(
         item {
             TwoColRow(
                 left = ActionSpec("Hotspot", "Wireless panel") { onMobileCommand(MobileCommand.OpenPanel("hotspot")) },
-                right = ActionSpec("5-Min Timer", "AlarmClock intent") {
-                    onMobileCommand(MobileCommand.SetTimer(300, "MAi Timer"))
-                },
+                right = ActionSpec("5-Min Timer", "AlarmClock intent") { onMobileCommand(MobileCommand.SetTimer(300, "MAi Timer")) },
             )
         }
 
         item { SectionLabel("Clipboard Tools") }
         item {
             TwoColRow(
-                left = ActionSpec("Read Clipboard", "Show copied text") {
-                    onMobileCommand(MobileCommand.ReadClipboard)
-                },
-                right = ActionSpec("Summarize Clip", "Send to MAi") {
-                    onClipboardSummary(null)
-                },
+                left = ActionSpec("Read Clipboard", "Show copied text") { onMobileCommand(MobileCommand.ReadClipboard) },
+                right = ActionSpec("Summarize Clip", "Send to MAi") { onClipboardSummary(null) },
             )
         }
         item {
@@ -110,7 +291,19 @@ fun ActionsScreen(
         }
 
         item {
-            SectionLabel(if (pcReachable) "Remote PC Actions (48880 Connected)" else "Remote PC Actions (Link PC in Brain)")
+            SectionLabel(if (pcReachable) "Remote PC Control (48880 Connected)" else "Remote PC Control (Link PC in Brain)")
+        }
+        item {
+            TwoColRow(
+                left = ActionSpec("PC: Screenshot", "Saves to Shared") { onRemotePcAction("screenshot", "", true) },
+                right = ActionSpec("PC: Left Click", "Cursor click") { onRemotePcAction("mouse_click", "", true) },
+            )
+        }
+        item {
+            TwoColRow(
+                left = ActionSpec("PC: Scroll Up", "Mouse wheel") { onRemotePcAction("mouse_scroll", "up", true) },
+                right = ActionSpec("PC: Scroll Down", "Mouse wheel") { onRemotePcAction("mouse_scroll", "down", true) },
+            )
         }
         item {
             TwoColRow(
@@ -126,8 +319,8 @@ fun ActionsScreen(
         }
         item {
             TwoColRow(
-                left = ActionSpec("PC: Vol +", "Increase volume") { onRemotePcAction("media", "vol_up", true) },
-                right = ActionSpec("PC: Vol −", "Decrease volume") { onRemotePcAction("media", "vol_down", true) },
+                left = ActionSpec("PC: Alt + Tab", "Switch window") { onRemotePcAction("shortcut", "alt_tab", true) },
+                right = ActionSpec("PC: Win + D", "Show desktop") { onRemotePcAction("shortcut", "win_d", true) },
             )
         }
         item {
@@ -142,18 +335,8 @@ fun ActionsScreen(
         AlertDialog(
             onDismissRequest = { confirmPcPower = null },
             containerColor = MaiColors.Card,
-            title = {
-                Text(
-                    if (action == "lock_pc") "Lock Windows PC?" else "Put Windows PC to sleep?",
-                    color = MaiColors.TextPrimary,
-                )
-            },
-            text = {
-                Text(
-                    "Confirm sending '$action' to your paired PC over port 48880.",
-                    color = MaiColors.TextMuted,
-                )
-            },
+            title = { Text(if (action == "lock_pc") "Lock Windows PC?" else "Put Windows PC to sleep?", color = MaiColors.TextPrimary) },
+            text = { Text("Confirm sending '$action' to your paired PC over port 48880.", color = MaiColors.TextMuted) },
             confirmButton = {
                 TextButton(onClick = {
                     onRemotePcAction(action, "", true)
@@ -181,10 +364,7 @@ private data class ActionSpec(
 
 @Composable
 private fun TwoColRow(left: ActionSpec, right: ActionSpec) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ActionTile(left, Modifier.weight(1f))
         ActionTile(right, Modifier.weight(1f))
     }

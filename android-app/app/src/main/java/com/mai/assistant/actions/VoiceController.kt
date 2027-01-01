@@ -3,21 +3,28 @@ package com.mai.assistant.actions
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 /**
- * Push-to-talk SpeechRecognizer + TextToSpeech controller optimized for low-RAM devices.
+ * Push-to-talk SpeechRecognizer + offline TextToSpeech controller with optional
+ * continuous hands-free JARVIS loop ("Auto-Listen after Reply").
  */
 class VoiceController(
     private val context: Context,
     private val onListeningChanged: (Boolean) -> Unit,
+    private val onSpeakingChanged: (Boolean) -> Unit,
     private val onTranscript: (String) -> Unit,
+    private val onSpeakDone: () -> Unit,
     private val onError: (String) -> Unit,
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -25,6 +32,23 @@ class VoiceController(
     init {
         tts = TextToSpeech(context) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        mainHandler.post { onSpeakingChanged(true) }
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        mainHandler.post {
+                            onSpeakingChanged(false)
+                            onSpeakDone()
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        mainHandler.post { onSpeakingChanged(false) }
+                    }
+                })
+            }
         }
     }
 
@@ -34,6 +58,8 @@ class VoiceController(
             return
         }
         stopListening()
+        tts?.stop()
+        onSpeakingChanged(false)
         recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = onListeningChanged(true)
@@ -43,7 +69,7 @@ class VoiceController(
                 override fun onEndOfSpeech() = onListeningChanged(false)
                 override fun onError(error: Int) {
                     onListeningChanged(false)
-                    onError("Voice input ended (code $error). Try speaking again.")
+                    onError("Voice input ended (code $error). Tap orb to try again.")
                 }
                 override fun onResults(results: Bundle?) {
                     onListeningChanged(false)
@@ -75,7 +101,7 @@ class VoiceController(
         if (!ttsReady || text.isBlank()) return
         val locale = Locale.forLanguageTag(localeTag)
         tts?.language = locale
-        tts?.speak(text.take(400), TextToSpeech.QUEUE_FLUSH, null, "mai-reply")
+        tts?.speak(text.take(450), TextToSpeech.QUEUE_FLUSH, null, "mai-reply-${System.currentTimeMillis()}")
     }
 
     fun release() {

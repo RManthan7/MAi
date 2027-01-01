@@ -1,6 +1,7 @@
 import {
   Brain,
   FileSearch,
+  Image,
   MessageSquare,
   NotebookPen,
   Radio,
@@ -17,7 +18,8 @@ interface SidebarProps {
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "actions", label: "PC Actions", icon: Zap },
-  { id: "files", label: "Files & Summary", icon: FileSearch },
+  { id: "files", label: "Files & Share", icon: FileSearch },
+  { id: "studio", label: "Image Studio", icon: Image },
   { id: "notes", label: "Notes & Memory", icon: NotebookPen },
   { id: "brain", label: "Brain & Phone Link", icon: Brain },
 ];

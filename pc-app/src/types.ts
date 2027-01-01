@@ -1,8 +1,8 @@
-export type Persona = "friendly_girl" | "jarvis" | "professional" | "teacher";
+export type Persona = "friendly_girl" | "jarvis" | "friday" | "professional" | "teacher";
 export type Language = "hinglish" | "hindi" | "english";
 export type ReplyLength = "short" | "balanced" | "detailed";
 
-export type NavTab = "chat" | "actions" | "files" | "notes" | "brain";
+export type NavTab = "chat" | "actions" | "files" | "studio" | "notes" | "brain";
 
 export interface AppConfig {
   persona: Persona;
@@ -36,6 +36,30 @@ export interface RuntimeStatus {
   local_ip: string;
   last_phone_seen: string | null;
   last_phone_ip: string | null;
+  shared_dir_path?: string;
+}
+
+export interface SharedFileInfo {
+  name: string;
+  size_bytes: number;
+  modified_ms: number;
+  content_type: string;
+  download_path: string;
+}
+
+export interface ImageEngineStatus {
+  online: boolean;
+  backend: string;
+  endpoint: string;
+  message: string;
+}
+
+export interface ImageGenResult {
+  ok: boolean;
+  backend: string;
+  filename: string;
+  download_path: string;
+  message: string;
 }
 
 export interface ChatMessage {

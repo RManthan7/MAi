@@ -1,16 +1,20 @@
 import {
   AlertCircle,
   Calculator,
+  Camera,
   CheckCircle2,
   Code2,
   FileText,
   FolderOpen,
   Globe,
+  Keyboard,
   Lock,
   Moon,
+  MousePointerClick,
   Play,
   SkipBack,
   SkipForward,
+  Terminal,
   Volume1,
   Volume2,
   VolumeX,
@@ -23,7 +27,9 @@ import type { ActionResult } from "../types";
 const APPS = [
   { target: "vscode", label: "VS Code", sub: "Code editor", icon: Code2 },
   { target: "chrome", label: "Chrome", sub: "Web browser", icon: Globe },
+  { target: "edge", label: "Edge", sub: "Microsoft Edge", icon: Globe },
   { target: "explorer", label: "File Explorer", sub: "Browse local files", icon: FolderOpen },
+  { target: "terminal", label: "Terminal", sub: "Windows Terminal", icon: Terminal },
   { target: "notepad", label: "Notepad", sub: "Quick plain text", icon: FileText },
   { target: "calculator", label: "Calculator", sub: "System calculator", icon: Calculator },
 ];
@@ -37,9 +43,19 @@ const MEDIA = [
   { target: "mute", label: "Mute", icon: VolumeX },
 ];
 
+const SHORTCUTS = [
+  { target: "ctrl_c", label: "Ctrl + C" },
+  { target: "ctrl_v", label: "Ctrl + V" },
+  { target: "ctrl_z", label: "Ctrl + Z" },
+  { target: "ctrl_a", label: "Ctrl + A" },
+  { target: "alt_tab", label: "Alt + Tab" },
+  { target: "win_d", label: "Win + D" },
+];
+
 export function PcActionsView() {
   const [feedback, setFeedback] = useState<ActionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [typeInput, setTypeInput] = useState("");
   const [pendingConfirm, setPendingConfirm] = useState<{
     action: "lock_pc" | "sleep_pc";
     title: string;
@@ -50,6 +66,16 @@ export function PcActionsView() {
     setError(null);
     try {
       const res = await maiApi.runPcAction({ action, target, confirmed });
+      setFeedback(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const screenshot = async () => {
+    setError(null);
+    try {
+      const res = await maiApi.takeScreenshot();
       setFeedback(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -71,15 +97,10 @@ export function PcActionsView() {
         </div>
       )}
 
-      <div className="section-title">Approved Applications (No CMD Flash)</div>
+      <div className="section-title">Approved Applications (Zero CMD Flash)</div>
       <div className="card-grid">
         {APPS.map(({ target, label, sub, icon: Icon }) => (
-          <button
-            key={target}
-            type="button"
-            className="action-card"
-            onClick={() => run("open_app", target, true)}
-          >
+          <button key={target} type="button" className="action-card" onClick={() => run("open_app", target, true)}>
             <Icon size={20} color="#4cd7f6" />
             <div className="action-card-title">{label}</div>
             <div className="action-card-sub">{sub}</div>
@@ -87,15 +108,73 @@ export function PcActionsView() {
         ))}
       </div>
 
+      <div className="section-title">Cursor, Screen &amp; Keyboard</div>
+      <div className="card-grid">
+        <button type="button" className="action-card" onClick={screenshot}>
+          <Camera size={20} color="#4cd7f6" />
+          <div className="action-card-title">Capture Screenshot</div>
+          <div className="action-card-sub">Saves PNG to MAi Shared</div>
+        </button>
+        <button type="button" className="action-card" onClick={() => run("mouse_click", "", true)}>
+          <MousePointerClick size={20} color="#4cd7f6" />
+          <div className="action-card-title">Left Click</div>
+          <div className="action-card-sub">At current cursor</div>
+        </button>
+        <button type="button" className="action-card" onClick={() => run("mouse_scroll", "up", true)}>
+          <MousePointerClick size={20} color="#4cd7f6" />
+          <div className="action-card-title">Scroll Up</div>
+          <div className="action-card-sub">Active window</div>
+        </button>
+        <button type="button" className="action-card" onClick={() => run("mouse_scroll", "down", true)}>
+          <MousePointerClick size={20} color="#4cd7f6" />
+          <div className="action-card-title">Scroll Down</div>
+          <div className="action-card-sub">Active window</div>
+        </button>
+      </div>
+
+      <div className="panel-card" style={{ marginBottom: 18 }}>
+        <div className="panel-heading">
+          <span>Shortcuts &amp; Unicode Typing</span>
+          <Keyboard size={14} />
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {SHORTCUTS.map((s) => (
+            <button key={s.target} type="button" className="chip" onClick={() => run("shortcut", s.target, true)}>
+              {s.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+          <input
+            className="input"
+            placeholder="Text to type into active window…"
+            value={typeInput}
+            onChange={(e) => setTypeInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && typeInput.trim()) {
+                run("type_text", typeInput, true);
+                setTypeInput("");
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!typeInput.trim()}
+            onClick={() => {
+              run("type_text", typeInput, true);
+              setTypeInput("");
+            }}
+          >
+            Type
+          </button>
+        </div>
+      </div>
+
       <div className="section-title">Media &amp; Volume</div>
       <div className="card-grid">
         {MEDIA.map(({ target, label, icon: Icon }) => (
-          <button
-            key={target}
-            type="button"
-            className="action-card"
-            onClick={() => run("media", target, true)}
-          >
+          <button key={target} type="button" className="action-card" onClick={() => run("media", target, true)}>
             <Icon size={20} color="#4cd7f6" />
             <div className="action-card-title">{label}</div>
             <div className="action-card-sub">Silent Windows media key</div>
@@ -135,15 +214,6 @@ export function PcActionsView() {
           <div className="action-card-title">Sleep PC</div>
           <div className="action-card-sub">Suspend state</div>
         </button>
-      </div>
-
-      <div className="panel-card">
-        <div className="panel-heading">Security Guarantee</div>
-        <p style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-          All PC commands use an explicit Rust allowlist and apply{" "}
-          <code className="inline">CREATE_NO_WINDOW (0x08000000)</code> on Windows so no
-          console window flashes. MAi never modifies registry keys, system partitions, or deletes files.
-        </p>
       </div>
 
       {pendingConfirm && (

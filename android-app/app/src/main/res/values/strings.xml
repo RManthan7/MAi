@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">MAi</string>
+    <string name="accessibility_service_desc">Optional MAi Control service for safe voice/text actions: Back, Home, Recents, Scroll, Tap visible text, Type into focused input, and read screen summary.</string>
 </resources>

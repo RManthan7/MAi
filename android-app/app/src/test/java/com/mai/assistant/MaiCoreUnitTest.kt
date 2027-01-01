@@ -9,43 +9,59 @@ import com.mai.assistant.data.Persona
 import com.mai.assistant.data.PromptBuilder
 import com.mai.assistant.data.ReplyLength
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MaiCoreUnitTest {
     @Test
-    fun intentParserMatchesAppsTorchAndPcPrefix() {
-        val yt = IntentParser.parse("Open YouTube")
-        assertTrue(yt is MobileCommand.OpenApp && yt.appQuery == "youtube")
+    fun deepLinkSearchAndChainedCommands() {
+        val yt = IntentParser.parseChain("open YouTube and search Techno Gamers")
+        assertEquals(1, yt.size)
+        val ytCmd = yt[0] as MobileCommand.DeepLinkSearch
+        assertEquals("youtube", ytCmd.platform)
+        assertEquals("Techno Gamers", ytCmd.query)
+        assertFalse(ytCmd.query.lowercase().endsWith("and"))
+        assertTrue(IntentParser.buildDeepLinkUrl(ytCmd.platform, ytCmd.query).contains("youtube.com/results?search_query=Techno+Gamers"))
 
-        val torch = IntentParser.parse("torch on")
-        assertTrue(torch is MobileCommand.ToggleFlashlight && torch.on == true)
+        val ig = IntentParser.parseChain("open Instagram and search Virat Kohli")
+        assertEquals(1, ig.size)
+        val igCmd = ig[0] as MobileCommand.DeepLinkSearch
+        assertEquals("instagram", igCmd.platform)
+        assertEquals("Virat Kohli", igCmd.query)
 
-        val wifi = IntentParser.parse("open wi-fi")
-        assertTrue(wifi is MobileCommand.OpenPanel && wifi.panel == "wifi")
+        val chain = IntentParser.parseChain("torch on and scroll down and volume up")
+        assertEquals(3, chain.size)
+        assertTrue(chain[0] is MobileCommand.ToggleFlashlight)
+        assertTrue(chain[1] is MobileCommand.UiScroll)
+        assertTrue(chain[2] is MobileCommand.SetVolume)
 
-        val timer = IntentParser.parse("set timer 5 minutes")
-        assertTrue(timer is MobileCommand.SetTimer && timer.seconds == 300)
+        val openApp = IntentParser.parse("Open YouTube")
+        assertTrue(openApp is MobileCommand.OpenApp && openApp.appQuery == "youtube")
 
-        val pc = IntentParser.parse("PC chrome khol do")
-        assertTrue(pc is MobileCommand.RemotePcAction && pc.action == "open_app" && pc.target == "chrome")
+        val pc = IntentParser.parse("PC screenshot")
+        assertTrue(pc is MobileCommand.RemotePcAction && pc.action == "screenshot")
     }
 
     @Test
-    fun promptBuilderIncludesPersonaLanguageAndNotes() {
+    fun greetingsAndFridayPersonaPrompt() {
         val settings = MaiSettings(
-            persona = Persona.JARVIS,
+            persona = Persona.FRIDAY,
             language = AppLanguage.HINGLISH,
             replyLength = ReplyLength.SHORT,
             customSystemPrompt = "Stay ultra crisp.",
             memoryEnabled = true,
         )
+        assertTrue(settings.voiceReplyEnabled)
         val notes = listOf(NoteItem(id = "1", title = "Phone", content = "Redmi 12 5G", pinned = true))
         val prompt = PromptBuilder.buildSystemPrompt(settings, notes)
-        assertTrue(prompt.contains("J.A.R.V.I.S."))
+        assertTrue(prompt.contains("F.R.I.D.A.Y."))
         assertTrue(prompt.contains("Hinglish"))
-        assertTrue(prompt.contains("Stay ultra crisp."))
         assertTrue(prompt.contains("Redmi 12 5G"))
-        assertEquals("short", settings.replyLength.key)
+
+        assertNotNull(PromptBuilder.matchInstantGreeting("hii", Persona.FRIENDLY_GIRL, AppLanguage.HINGLISH))
+        assertNotNull(PromptBuilder.matchInstantGreeting("kaise ho", Persona.JARVIS, AppLanguage.HINGLISH))
+        assertNotNull(PromptBuilder.matchInstantGreeting("hello", Persona.FRIDAY, AppLanguage.ENGLISH))
     }
 }

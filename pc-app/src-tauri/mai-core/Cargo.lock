@@ -718,6 +718,7 @@ name = "mai-core"
 version = "1.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "dirs",
  "futures-util",

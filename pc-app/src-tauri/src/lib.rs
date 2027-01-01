@@ -1,14 +1,21 @@
 use futures_util::StreamExt;
-use mai_core::actions::{execute_action, ActionRequest, ActionResult};
+use mai_core::actions::{capture_screenshot, execute_action_with_dir, ActionRequest, ActionResult};
 use mai_core::config::AppConfig;
 use mai_core::db::{ChatMessage, Note};
+use mai_core::file_share::{
+    delete_shared_file, list_shared_files, share_local_pc_file, shared_dir, SharedFileInfo,
+};
 use mai_core::files::{
     approved_user_roots, quick_local_summary, read_approved_text_file, search_user_files,
     FileEntry, FileSummary,
 };
-use mai_core::intent_parser::parse_pc_intent;
+use mai_core::image_gen::{
+    detect_local_image_engine, generate_local_image, ImageEngineStatus, ImageGenRequest,
+    ImageGenResult,
+};
+use mai_core::intent_parser::parse_pc_intents;
 use mai_core::ollama::{ChatTurn, OllamaClient, OllamaModel};
-use mai_core::prompt::build_system_prompt;
+use mai_core::prompt::{build_system_prompt, match_instant_greeting};
 use mai_core::server::start_server;
 use mai_core::MaiState;
 use serde::Serialize;
@@ -30,6 +37,7 @@ struct RuntimeStatus {
     local_ip: String,
     last_phone_seen: Option<String>,
     last_phone_ip: Option<String>,
+    shared_dir_path: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -81,6 +89,7 @@ async fn get_runtime_status(state: State<'_, Arc<MaiState>>) -> Result<RuntimeSt
         .unwrap_or_else(|_| "127.0.0.1".to_string());
     let last_phone_seen = state.last_phone_seen.lock().ok().and_then(|g| g.clone());
     let last_phone_ip = state.last_phone_ip.lock().ok().and_then(|g| g.clone());
+    let sdir = shared_dir(&state.data_dir).to_string_lossy().to_string();
 
     Ok(RuntimeStatus {
         cpu_percent: stats.cpu_percent,
@@ -96,12 +105,48 @@ async fn get_runtime_status(state: State<'_, Arc<MaiState>>) -> Result<RuntimeSt
         local_ip,
         last_phone_seen,
         last_phone_ip,
+        shared_dir_path: sdir,
     })
 }
 
 #[tauri::command]
-fn run_pc_action(req: ActionRequest) -> ActionResult {
-    execute_action(&req)
+fn run_pc_action(state: State<'_, Arc<MaiState>>, req: ActionRequest) -> ActionResult {
+    let dir = shared_dir(&state.data_dir);
+    execute_action_with_dir(&req, Some(&dir))
+}
+
+#[tauri::command]
+fn take_screenshot(state: State<'_, Arc<MaiState>>) -> ActionResult {
+    let dir = shared_dir(&state.data_dir);
+    capture_screenshot(Some(&dir))
+}
+
+#[tauri::command]
+fn list_shared(state: State<'_, Arc<MaiState>>) -> Result<Vec<SharedFileInfo>, String> {
+    list_shared_files(&state.data_dir)
+}
+
+#[tauri::command]
+fn share_pc_file(state: State<'_, Arc<MaiState>>, path: String) -> Result<SharedFileInfo, String> {
+    share_local_pc_file(&state.data_dir, &path)
+}
+
+#[tauri::command]
+fn remove_shared_file(state: State<'_, Arc<MaiState>>, name: String) -> Result<bool, String> {
+    delete_shared_file(&state.data_dir, &name)
+}
+
+#[tauri::command]
+async fn get_image_engine_status() -> ImageEngineStatus {
+    detect_local_image_engine().await
+}
+
+#[tauri::command]
+async fn generate_image_local(
+    state: State<'_, Arc<MaiState>>,
+    req: ImageGenRequest,
+) -> ImageGenResult {
+    generate_local_image(&state.data_dir, &req).await
 }
 
 #[tauri::command]
@@ -128,7 +173,7 @@ async fn summarize_file(
                 let turns = vec![
                     ChatTurn {
                         role: "system".to_string(),
-                        content: "Summarize the file concisely in bullet points using the user's preferred style. Stay factual.".to_string(),
+                        content: "Summarize the file concisely in bullet points. Stay factual.".to_string(),
                     },
                     ChatTurn {
                         role: "user".to_string(),
@@ -201,17 +246,27 @@ async fn send_chat_stream(
         return Err("Message cannot be empty.".to_string());
     }
     state.db.add_message("user", &trimmed, "local")?;
+    let cfg = state.get_config();
 
-    // 1. Check fast offline action router first
-    if let Some(intent) = parse_pc_intent(&trimmed) {
-        let res = execute_action(&intent);
-        let reply = if res.needs_confirmation {
-            format!("{} Confirm this action in PC Actions.", res.message)
-        } else if res.ok {
-            format!("Done! {}", res.message)
-        } else {
-            res.message.clone()
-        };
+    // 1. Check fast offline chained action router first
+    let intents = parse_pc_intents(&trimmed);
+    if !intents.is_empty() {
+        let dir = shared_dir(&state.data_dir);
+        let mut msgs = Vec::new();
+        let mut first_res = None;
+        for intent in intents {
+            let res = execute_action_with_dir(&intent, Some(&dir));
+            let line = if res.needs_confirmation {
+                format!("{} Confirm in PC Actions.", res.message)
+            } else {
+                res.message.clone()
+            };
+            msgs.push(line);
+            if first_res.is_none() {
+                first_res = Some(res);
+            }
+        }
+        let reply = msgs.join(" ");
         state.db.add_message("assistant", &reply, "action")?;
         let _ = app.emit(
             "mai-chat-chunk",
@@ -225,12 +280,30 @@ async fn send_chat_stream(
         return Ok(ChatSendResult {
             reply,
             model: "local-router".to_string(),
-            action_executed: Some(res),
+            action_executed: first_res,
         });
     }
 
-    // 2. Stream response from local Ollama
-    let cfg = state.get_config();
+    // 2. Instant persona-aware greeting even without Ollama running
+    if let Some(greeting) = match_instant_greeting(&trimmed, cfg.persona, cfg.language) {
+        state.db.add_message("assistant", &greeting, "instant-persona")?;
+        let _ = app.emit(
+            "mai-chat-chunk",
+            StreamChunkEvent {
+                request_id,
+                delta: greeting.clone(),
+                done: true,
+                model: "instant-persona".to_string(),
+            },
+        );
+        return Ok(ChatSendResult {
+            reply: greeting,
+            model: "instant-persona".to_string(),
+            action_executed: None,
+        });
+    }
+
+    // 3. Stream response from local Ollama
     let models = state.ollama.list_models().await.map_err(|e| {
         format!("Ollama is offline ({e}). Start Ollama locally and pull qwen2.5:1.5b or llama3.2:1b.")
     })?;
@@ -258,7 +331,6 @@ async fn send_chat_stream(
         role: "system".to_string(),
         content: system_prompt,
     }];
-    // Skip the message we just inserted at the end to avoid duplicating it
     let hist_slice = if !history.is_empty() {
         &history[..history.len() - 1]
     } else {
@@ -360,6 +432,12 @@ pub fn run() {
             regenerate_token,
             get_runtime_status,
             run_pc_action,
+            take_screenshot,
+            list_shared,
+            share_pc_file,
+            remove_shared_file,
+            get_image_engine_status,
+            generate_image_local,
             search_files,
             summarize_file,
             list_notes,

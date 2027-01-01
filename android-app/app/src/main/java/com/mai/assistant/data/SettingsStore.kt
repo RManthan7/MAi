@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 
 /**
  * Persistent preferences stored on-device so APK updates keep persona, language,
- * PC link config, and persistent .gguf SAF URI intact.
+ * PC link config, voice loop settings, and persistent .gguf model reference intact.
  */
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -17,7 +17,8 @@ class SettingsStore(context: Context) {
         language = AppLanguage.fromKey(prefs.getString("language", AppLanguage.HINGLISH.key)),
         replyLength = ReplyLength.fromKey(prefs.getString("reply_length", ReplyLength.SHORT.key)),
         memoryEnabled = prefs.getBoolean("memory_enabled", true),
-        voiceReplyEnabled = prefs.getBoolean("voice_reply_enabled", false),
+        voiceReplyEnabled = prefs.getBoolean("voice_reply_enabled", true),
+        autoListenAfterReply = prefs.getBoolean("auto_listen_after_reply", false),
         computeMode = ComputeMode.fromKey(prefs.getString("compute_mode", ComputeMode.AUTO.key)),
         ggufUri = prefs.getString("gguf_uri", "") ?: "",
         ggufName = prefs.getString("gguf_name", "") ?: "",
@@ -36,6 +37,7 @@ class SettingsStore(context: Context) {
             .putString("reply_length", settings.replyLength.key)
             .putBoolean("memory_enabled", settings.memoryEnabled)
             .putBoolean("voice_reply_enabled", settings.voiceReplyEnabled)
+            .putBoolean("auto_listen_after_reply", settings.autoListenAfterReply)
             .putString("compute_mode", settings.computeMode.key)
             .putString("gguf_uri", settings.ggufUri)
             .putString("gguf_name", settings.ggufName)

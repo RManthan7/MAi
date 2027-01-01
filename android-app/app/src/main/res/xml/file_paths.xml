@@ -1,0 +1,6 @@
+<paths>
+    <external-files-path name="shared_downloads" path="Download/" />
+    <external-files-path name="models" path="models/" />
+    <cache-path name="cache" path="." />
+    <external-path name="external_downloads" path="Download/MAi/" />
+</paths>

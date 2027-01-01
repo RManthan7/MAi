@@ -51,6 +51,10 @@ fun MAiScaffold(vm: MaiViewModel) {
     val orbState by vm.orbState.collectAsState()
     val banner by vm.statusBanner.collectAsState()
     val torchOn by vm.torchOn.collectAsState()
+    val sharedFiles by vm.sharedFiles.collectAsState()
+    val transferProgress by vm.transferProgress.collectAsState()
+    val imageStatus by vm.imageStatus.collectAsState()
+    val downloadState by vm.downloadState.collectAsState()
 
     // Proper BackHandler: sub-screens return to MAi tab before exiting
     BackHandler(enabled = activeTab != AppTab.CHAT) {
@@ -122,25 +126,14 @@ fun MAiScaffold(vm: MaiViewModel) {
                         selected = activeTab == tab,
                         onClick = { vm.selectTab(tab) },
                         icon = { Icon(icon, contentDescription = tab.label) },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                softWrap = false,
-                                maxLines = 1,
-                                fontSize = 11.sp,
-                            )
-                        },
+                        label = { Text(tab.label, softWrap = false, maxLines = 1, fontSize = 11.sp) },
                         colors = navColors,
                     )
                 }
             }
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             banner?.let { msg ->
                 Box(
                     modifier = Modifier
@@ -150,11 +143,7 @@ fun MAiScaffold(vm: MaiViewModel) {
                         .clickable { vm.dismissBanner() }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
-                    Text(
-                        text = msg,
-                        color = MaiColors.TextPrimary,
-                        fontSize = 12.sp,
-                    )
+                    Text(text = msg, color = MaiColors.TextPrimary, fontSize = 12.sp)
                 }
             }
 
@@ -171,9 +160,20 @@ fun MAiScaffold(vm: MaiViewModel) {
                 AppTab.ACTIONS -> ActionsScreen(
                     torchOn = torchOn,
                     pcReachable = pcHealth.reachable,
+                    sharedFiles = sharedFiles,
+                    transferProgress = transferProgress,
+                    imageStatus = imageStatus,
                     onMobileCommand = vm::runQuickAction,
                     onClipboardSummary = vm::summarizeClipboard,
                     onRemotePcAction = vm::runRemotePcAction,
+                    onUploadAnyFile = vm::uploadFileToPc,
+                    onRefreshShared = vm::refreshSharedFiles,
+                    onDownloadShared = vm::downloadFileFromPc,
+                    onCancelTransfer = vm::cancelTransfer,
+                    onOpenDownloaded = vm::openDownloadedFile,
+                    onShareDownloaded = vm::shareDownloadedFile,
+                    onDetectImage = vm::detectImageEngine,
+                    onGenerateImage = vm::generateLocalImage,
                 )
                 AppTab.NOTES -> NotesScreen(
                     notes = notes,
@@ -186,9 +186,12 @@ fun MAiScaffold(vm: MaiViewModel) {
                     settings = settings,
                     pcHealth = pcHealth,
                     isNativeGgufReady = vm.isNativeGgufReady,
+                    downloadState = downloadState,
                     onSave = vm::updateSettings,
                     onPickGguf = vm::selectGgufModel,
                     onClearGguf = vm::clearGgufModel,
+                    onDownloadModel = vm::startRecommendedDownload,
+                    onCancelDownload = vm::cancelModelDownload,
                     onTestPc = vm::refreshPcHealth,
                 )
             }

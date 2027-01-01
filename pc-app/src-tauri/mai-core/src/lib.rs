@@ -1,7 +1,9 @@
 pub mod actions;
 pub mod config;
 pub mod db;
+pub mod file_share;
 pub mod files;
+pub mod image_gen;
 pub mod intent_parser;
 pub mod ollama;
 pub mod prompt;

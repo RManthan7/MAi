@@ -54,11 +54,11 @@ import com.mai.assistant.ui.components.bounceClick
 import com.mai.assistant.ui.theme.MaiColors
 
 private val QUICK_CHIPS = listOf(
-    "Open YouTube",
+    "Hii",
+    "open YouTube and search Techno Gamers",
     "Torch on",
     "Battery status",
-    "Wi-Fi settings",
-    "PC chrome khol do",
+    "PC screenshot",
 )
 
 @OptIn(ExperimentalLayoutApi::class)

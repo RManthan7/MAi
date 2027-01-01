@@ -3,6 +3,7 @@ package com.mai.assistant.data
 enum class Persona(val key: String, val label: String, val desc: String) {
     FRIENDLY_GIRL("friendly_girl", "Friendly Girl (Best Friend)", "Warm, casual, supportive tone"),
     JARVIS("jarvis", "JARVIS (Smart & Crisp)", "Sharp, polite, futuristic butler"),
+    FRIDAY("friday", "FRIDAY (Tactical & Witty)", "Brisk, mission-ready co-pilot"),
     PROFESSIONAL("professional", "Professional Assistant", "Direct, to-the-point"),
     TEACHER("teacher", "Teacher / Mentor", "Step-by-step simple explanations");
 
@@ -54,7 +55,8 @@ data class MaiSettings(
     val language: AppLanguage = AppLanguage.HINGLISH,
     val replyLength: ReplyLength = ReplyLength.SHORT,
     val memoryEnabled: Boolean = true,
-    val voiceReplyEnabled: Boolean = false,
+    val voiceReplyEnabled: Boolean = true, // ON by default for JARVIS experience
+    val autoListenAfterReply: Boolean = false, // Optional continuous hands-free loop
     val computeMode: ComputeMode = ComputeMode.AUTO,
     val ggufUri: String = "",
     val ggufName: String = "",
@@ -78,7 +80,7 @@ data class NoteItem(
 
 data class ChatEntry(
     val id: String,
-    val role: String, // "user" | "assistant"
+    val role: String,
     val content: String,
     val source: String = "local",
     val createdAt: Long = System.currentTimeMillis(),
@@ -95,6 +97,54 @@ data class ActionOutcome(
     val ok: Boolean,
     val message: String,
     val needsConfirmation: Boolean = false,
+)
+
+data class SharedFileItem(
+    val name: String,
+    val sizeBytes: Long,
+    val modifiedMs: Long,
+    val contentType: String,
+    val downloadPath: String,
+)
+
+data class TransferProgress(
+    val active: Boolean = false,
+    val direction: String = "", // "upload" | "download"
+    val fileName: String = "",
+    val transferredBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedMbps: Float = 0f,
+    val percent: Int = 0,
+    val completedPath: String? = null,
+    val error: String? = null,
+)
+
+data class ImageEngineStatus(
+    val online: Boolean = false,
+    val backend: String = "none",
+    val endpoint: String = "",
+    val message: String = "Tap Detect to probe local PC image engine.",
+)
+
+data class RecommendedModel(
+    val id: String,
+    val label: String,
+    val fileName: String,
+    val approxSize: String,
+    val url: String,
+    val description: String,
+)
+
+data class ModelDownloadState(
+    val active: Boolean = false,
+    val modelId: String = "",
+    val fileName: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedMbps: Float = 0f,
+    val percent: Int = 0,
+    val paused: Boolean = false,
+    val error: String? = null,
 )
 
 enum class OrbState {

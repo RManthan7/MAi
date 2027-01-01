@@ -7,13 +7,15 @@ import type { AppConfig, ChatMessage, NavTab, Note, RuntimeStatus } from "./type
 import { BrainLinkView } from "./views/BrainLinkView";
 import { ChatView } from "./views/ChatView";
 import { FilesSummaryView } from "./views/FilesSummaryView";
+import { ImageStudioView } from "./views/ImageStudioView";
 import { NotesView } from "./views/NotesView";
 import { PcActionsView } from "./views/PcActionsView";
 
 const TITLES: Record<NavTab, string> = {
   chat: "MAi Chat",
   actions: "PC Actions",
-  files: "Files & Summary",
+  files: "Files & Share",
+  studio: "Image Studio",
   notes: "Notes & Memory",
   brain: "Brain & Phone Link",
 };
@@ -94,6 +96,7 @@ export function App() {
         )}
         {activeTab === "actions" && <PcActionsView />}
         {activeTab === "files" && <FilesSummaryView />}
+        {activeTab === "studio" && <ImageStudioView />}
         {activeTab === "notes" && <NotesView notes={notes} onRefresh={refreshNotes} />}
         {activeTab === "brain" && (
           <BrainLinkView

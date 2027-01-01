@@ -12,6 +12,7 @@ pub const TOKEN_FILE_NAME: &str = "mai_token.txt";
 pub enum Persona {
     FriendlyGirl,
     Jarvis,
+    Friday,
     Professional,
     Teacher,
 }
