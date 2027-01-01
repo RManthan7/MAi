@@ -8,6 +8,7 @@ import com.mai.assistant.data.NoteItem
 import com.mai.assistant.data.Persona
 import com.mai.assistant.data.PromptBuilder
 import com.mai.assistant.data.ReplyLength
+import com.mai.assistant.engine.WebSearchClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,7 +17,7 @@ import org.junit.Test
 
 class MaiCoreUnitTest {
     @Test
-    fun deepLinkSearchAndChainedCommands() {
+    fun deepLinkSearchFileSearchAndChainedCommands() {
         val yt = IntentParser.parseChain("open YouTube and search Techno Gamers")
         assertEquals(1, yt.size)
         val ytCmd = yt[0] as MobileCommand.DeepLinkSearch
@@ -31,11 +32,11 @@ class MaiCoreUnitTest {
         assertEquals("instagram", igCmd.platform)
         assertEquals("Virat Kohli", igCmd.query)
 
-        val chain = IntentParser.parseChain("torch on and scroll down and volume up")
+        val chain = IntentParser.parseChain("torch on and volume up and find file apk")
         assertEquals(3, chain.size)
         assertTrue(chain[0] is MobileCommand.ToggleFlashlight)
-        assertTrue(chain[1] is MobileCommand.UiScroll)
-        assertTrue(chain[2] is MobileCommand.SetVolume)
+        assertTrue(chain[1] is MobileCommand.SetVolume)
+        assertTrue(chain[2] is MobileCommand.FindPhoneFile && (chain[2] as MobileCommand.FindPhoneFile).query == "apk")
 
         val openApp = IntentParser.parse("Open YouTube")
         assertTrue(openApp is MobileCommand.OpenApp && openApp.appQuery == "youtube")
@@ -45,7 +46,7 @@ class MaiCoreUnitTest {
     }
 
     @Test
-    fun greetingsAndFridayPersonaPrompt() {
+    fun greetingsFridayAndDefaultTtsOff() {
         val settings = MaiSettings(
             persona = Persona.FRIDAY,
             language = AppLanguage.HINGLISH,
@@ -53,7 +54,8 @@ class MaiCoreUnitTest {
             customSystemPrompt = "Stay ultra crisp.",
             memoryEnabled = true,
         )
-        assertTrue(settings.voiceReplyEnabled)
+        // TTS defaults OFF when typing manually; SPK toggles ON
+        assertFalse(settings.voiceReplyEnabled)
         val notes = listOf(NoteItem(id = "1", title = "Phone", content = "Redmi 12 5G", pinned = true))
         val prompt = PromptBuilder.buildSystemPrompt(settings, notes)
         assertTrue(prompt.contains("F.R.I.D.A.Y."))
@@ -67,16 +69,15 @@ class MaiCoreUnitTest {
 
     @Test
     fun webSearchHelpersAndSsrfGuard() {
-        val ws = com.mai.assistant.engine.WebSearchClient
-        assertTrue(ws.needsWebSearch("today's weather in Delhi"))
-        assertTrue(ws.needsWebSearch("latest news tech"))
-        assertFalse(ws.needsWebSearch("hi"))
-        assertEquals("Rust Tauri", ws.extractQuery("search online for Rust Tauri"))
-        assertEquals("Delhi", ws.extractWeatherCity("weather in Delhi today"))
-        assertTrue(ws.isPublicHttpUrl("https://en.wikipedia.org/wiki/Kotlin"))
-        assertFalse(ws.isPublicHttpUrl("http://127.0.0.1:48880/api/status"))
-        assertFalse(ws.isPublicHttpUrl("http://192.168.1.5/admin"))
-        val clean = ws.htmlToReadableText("<script>alert(1)</script><p>Hello &amp; <b>world</b></p>")
+        assertTrue(WebSearchClient.needsWebSearch("today's weather in Delhi"))
+        assertTrue(WebSearchClient.needsWebSearch("latest news tech"))
+        assertFalse(WebSearchClient.needsWebSearch("hi"))
+        assertEquals("Rust Tauri", WebSearchClient.extractQuery("search online for Rust Tauri"))
+        assertEquals("Delhi", WebSearchClient.extractWeatherCity("weather in Delhi today"))
+        assertTrue(WebSearchClient.isPublicHttpUrl("https://en.wikipedia.org/wiki/Kotlin"))
+        assertFalse(WebSearchClient.isPublicHttpUrl("http://127.0.0.1:48880/api/status"))
+        assertFalse(WebSearchClient.isPublicHttpUrl("http://192.168.1.5/admin"))
+        val clean = WebSearchClient.htmlToReadableText("<script>alert(1)</script><p>Hello &amp; <b>world</b></p>")
         assertEquals("Hello & world", clean)
     }
 }

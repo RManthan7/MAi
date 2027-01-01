@@ -167,7 +167,7 @@ fun BrainScreen(
                 )
                 ToggleItem(
                     title = "Voice Replies (TTS)",
-                    subtitle = "ON by default — speak replies offline",
+                    subtitle = "Synced with bottom-left SPK button (OFF by default when typing)",
                     checked = draft.voiceReplyEnabled,
                     onCheckedChange = { draft = draft.copy(voiceReplyEnabled = it) },
                 )
@@ -378,11 +378,11 @@ fun BrainScreen(
             }
         }
 
-        item { SectionLabel("Privacy & Optional Permissions") }
+        item { SectionLabel("Play Protect Safe Permissions") }
         item {
             MaiCard {
                 Text(
-                    "MAi uses minimal permissions (no SMS, no Call Log, no Notification Listener, no QUERY_ALL_PACKAGES, and no CAMERA permission for flashlight). The optional Accessibility Service is never enabled automatically — enable it manually only if you want hands-free UI tap/scroll/back/home automation.",
+                    "MAi declares only minimal permissions (INTERNET, RECORD_AUDIO, SET_ALARM). No AccessibilityService, no SMS, no Call Log, no Notification Listener, no QUERY_ALL_PACKAGES, and no CAMERA permission for flashlight. Signed with a consistent debug key so updates install directly without 'App not installed'.",
                     color = MaiColors.TextMuted,
                     fontSize = 11.5.sp,
                 )

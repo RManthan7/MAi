@@ -24,6 +24,10 @@ android-app/.idea/
 *.safetensors
 *.onnx
 
+# Cloned native llama.cpp source for CI/NDK build
+android-app/app/src/main/cpp/llama.cpp/
+android-app/app/.cxx/
+
 # Local App Data / Secrets / Tokens
 .env
 .env.*

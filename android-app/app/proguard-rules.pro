@@ -1,2 +1,3 @@
 -keep class com.mai.assistant.engine.** { *; }
+-keep interface com.mai.assistant.engine.TokenStreamCallback { *; }
 -dontwarn org.slf4j.**

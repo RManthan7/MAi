@@ -56,7 +56,7 @@ data class MaiSettings(
     val replyLength: ReplyLength = ReplyLength.SHORT,
     val memoryEnabled: Boolean = true,
     val webSearchEnabled: Boolean = true,
-    val voiceReplyEnabled: Boolean = true, // ON by default for JARVIS experience
+    val voiceReplyEnabled: Boolean = false, // OFF by default when typing manually; 1-tap SPK toggles ON
     val autoListenAfterReply: Boolean = false, // Optional continuous hands-free loop
     val computeMode: ComputeMode = ComputeMode.AUTO,
     val ggufUri: String = "",

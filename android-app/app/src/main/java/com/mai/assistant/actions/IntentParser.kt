@@ -6,18 +6,14 @@ sealed class MobileCommand {
     data class OpenApp(val appQuery: String) : MobileCommand()
     data class DeepLinkSearch(val platform: String, val query: String) : MobileCommand()
     data class ToggleFlashlight(val on: Boolean? = null) : MobileCommand()
-    data class OpenPanel(val panel: String) : MobileCommand() // "wifi" | "bluetooth" | "hotspot" | "settings" | "brightness" | "accessibility"
+    data class OpenPanel(val panel: String) : MobileCommand() // "wifi" | "bluetooth" | "hotspot" | "settings" | "brightness"
     data class SetVolume(val mode: String) : MobileCommand() // "up" | "down" | "mute"
     data class MediaControl(val action: String) : MobileCommand() // "play_pause" | "next" | "prev"
     data class SetTimer(val seconds: Int, val label: String) : MobileCommand()
     data class SetAlarm(val hour: Int, val minute: Int, val label: String) : MobileCommand()
+    data class FindPhoneFile(val query: String) : MobileCommand()
     data object DeviceStatus : MobileCommand()
     data object ReadClipboard : MobileCommand()
-    data class UiNav(val action: String) : MobileCommand() // "back" | "home" | "recents" | "notifications"
-    data class UiScroll(val up: Boolean) : MobileCommand()
-    data class UiTapText(val text: String) : MobileCommand()
-    data class UiTypeText(val text: String) : MobileCommand()
-    data object UiReadScreen : MobileCommand()
     data class RemotePcAction(val action: String, val target: String) : MobileCommand()
 }
 
@@ -67,7 +63,7 @@ object IntentParser {
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
 
-        // 1. Compound "<platform> + search <query>" patterns MUST be evaluated before splitting on "and"
+        // 1. Compound "<platform> + search <query>" patterns evaluated before splitting on "and"
         parseSearchCommand(text)?.let { return listOf(it) }
 
         // 2. Otherwise split chained commands on safe connectors
@@ -93,9 +89,9 @@ object IntentParser {
     private fun parseSearchCommand(raw: String): MobileCommand? {
         val text = raw.trim()
         val lc = text.lowercase()
-
-        // Never intercept explicit PC commands
-        if (lc.startsWith("pc ")) return null
+        if (lc.startsWith("pc ") || lc.startsWith("find file") || lc.startsWith("search file") || lc.startsWith("search phone")) {
+            return null
+        }
 
         val platforms = listOf(
             "play store" to "playstore",
@@ -111,19 +107,9 @@ object IntentParser {
         )
 
         val searchMarkers = listOf(
-            " and search for ",
-            " and search ",
-            " then search ",
-            " aur search ",
-            " search for ",
-            " search ",
-            " play ",
-            " find ",
-            " dhundo ",
-            " dhundho ",
-            " par ",
-            " mein ",
-            " me ",
+            " and search for ", " and search ", " then search ", " aur search ",
+            " search for ", " search ", " play ", " find ", " dhundo ", " dhundho ",
+            " par ", " mein ", " me ",
         )
 
         for ((alias, canonical) in platforms) {
@@ -135,13 +121,12 @@ object IntentParser {
                     val mpos = afterLc.indexOf(marker)
                     if (mpos >= 0) {
                         val query = cleanPhrase(after.substring(mpos + marker.length))
-                        if (query.isNotEmpty() && query.lowercase() !in setOf("mute", "pause", "play", "back", "home", "volume up", "volume down")) {
+                        if (query.isNotEmpty() && query.lowercase() !in setOf("mute", "pause", "play", "volume up", "volume down")) {
                             return MobileCommand.DeepLinkSearch(canonical, query)
                         }
                     }
                 }
             }
-
             for (marker in listOf("on ", "in ", "par ", "mein ", "me ")) {
                 val suffix = "$marker$alias"
                 val spos = lc.indexOf(suffix)
@@ -159,15 +144,6 @@ object IntentParser {
                 }
             }
         }
-
-        for (prefix in listOf("google search ", "search google for ", "search for ", "search ")) {
-            if (lc.startsWith(prefix)) {
-                val query = cleanPhrase(text.substring(prefix.length))
-                if (query.isNotEmpty()) {
-                    return MobileCommand.DeepLinkSearch("google", query)
-                }
-            }
-        }
         return null
     }
 
@@ -175,21 +151,22 @@ object IntentParser {
         val text = cleanPhrase(raw).lowercase()
         if (text.isEmpty()) return null
 
-        // Accessibility Service UI actions
-        if (text == "back" || text == "go back" || text == "peeche jao") return MobileCommand.UiNav("back")
-        if (text == "home" || text == "go home" || text == "home screen") return MobileCommand.UiNav("home")
-        if (text == "recents" || text == "recent apps") return MobileCommand.UiNav("recents")
-        if (text == "notifications" || text == "open notifications") return MobileCommand.UiNav("notifications")
-        if (text.contains("scroll up") || text.contains("upar scroll")) return MobileCommand.UiScroll(true)
-        if (text.contains("scroll down") || text.contains("neeche scroll") || text.contains("niche scroll")) return MobileCommand.UiScroll(false)
-        if (text.contains("read screen") || text.contains("what is on screen") || text.contains("screen summarize")) return MobileCommand.UiReadScreen
-        if (text.startsWith("tap ") || text.startsWith("click ")) {
-            val target = cleanPhrase(raw.substringAfter(' '))
-            if (target.isNotEmpty()) return MobileCommand.UiTapText(target)
+        // Smart Phone & PC file search
+        for (p in listOf("search pc files ", "find pc file ", "pc file ")) {
+            if (text.startsWith(p)) {
+                val q = cleanPhrase(raw.substring(p.length))
+                return MobileCommand.RemotePcAction("search_files", q)
+            }
         }
-        if (text.startsWith("type ")) {
-            val payload = raw.substringAfter(' ').trim()
-            if (payload.isNotEmpty()) return MobileCommand.UiTypeText(payload)
+        for (p in listOf("find file ", "search file ", "search phone for ", "search phone ", "find on phone ")) {
+            if (text.startsWith(p)) {
+                val q = cleanPhrase(raw.substring(p.length))
+                return MobileCommand.FindPhoneFile(q)
+            }
+        }
+        if (text == "find files" || text == "search files" || text == "show apks") {
+            val q = if (text.contains("apk")) "apk" else ""
+            return MobileCommand.FindPhoneFile(q)
         }
 
         // Flashlight / Torch
@@ -206,7 +183,6 @@ object IntentParser {
         if (text.contains("bluetooth")) return MobileCommand.OpenPanel("bluetooth")
         if (text.contains("hotspot")) return MobileCommand.OpenPanel("hotspot")
         if (text.contains("brightness") || text.contains("display")) return MobileCommand.OpenPanel("brightness")
-        if (text.contains("accessibility")) return MobileCommand.OpenPanel("accessibility")
 
         // Phone Volume & Media
         if (text.contains("mute") && !text.startsWith("pc ")) return MobileCommand.SetVolume("mute")

@@ -102,11 +102,14 @@ fun MAiScaffold(vm: MaiViewModel) {
     val notes by vm.notes.collectAsState()
     val pcHealth by vm.pcHealth.collectAsState()
     val orbState by vm.orbState.collectAsState()
+    val isGenerating by vm.isGenerating.collectAsState()
+    val streamingText by vm.streamingText.collectAsState()
     val banner by vm.statusBanner.collectAsState()
     val torchOn by vm.torchOn.collectAsState()
     val sharedFiles by vm.sharedFiles.collectAsState()
     val transferProgress by vm.transferProgress.collectAsState()
     val imageStatus by vm.imageStatus.collectAsState()
+    val generatedImagePath by vm.generatedImagePath.collectAsState()
     val downloadState by vm.downloadState.collectAsState()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -372,8 +375,14 @@ fun MAiScaffold(vm: MaiViewModel) {
                         orbState = orbState,
                         pcHealth = pcHealth,
                         hasGgufModel = settings.ggufUri.isNotBlank(),
+                        isNativeLlamaReady = vm.isNativeGgufReady,
+                        isGenerating = isGenerating,
+                        streamingText = streamingText,
+                        ttsEnabled = settings.voiceReplyEnabled,
                         webSearchEnabled = settings.webSearchEnabled,
+                        onToggleSpkMute = vm::toggleSpkMute,
                         onToggleWebSearch = vm::toggleWebSearch,
+                        onStopGenerating = vm::stopGenerating,
                         onSend = vm::sendMessage,
                         onOrbClick = vm::toggleVoicePushToTalk,
                         onClearChat = vm::clearChat,
@@ -384,6 +393,7 @@ fun MAiScaffold(vm: MaiViewModel) {
                         sharedFiles = sharedFiles,
                         transferProgress = transferProgress,
                         imageStatus = imageStatus,
+                        generatedImagePath = generatedImagePath,
                         onMobileCommand = vm::runQuickAction,
                         onClipboardSummary = vm::summarizeClipboard,
                         onRemotePcAction = vm::runRemotePcAction,

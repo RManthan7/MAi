@@ -9,6 +9,8 @@ export function ImageStudioView() {
   const [negative, setNegative] = useState("blurry, low quality, watermark");
   const [steps, setSteps] = useState(20);
   const [size, setSize] = useState(512);
+  const [enhance, setEnhance] = useState(true);
+  const [copiedGuide, setCopiedGuide] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [result, setResult] = useState<ImageGenResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,13 +35,26 @@ export function ImageStudioView() {
     setResult(null);
     setGenerating(true);
     try {
-      const res = await maiApi.generateImageLocal(prompt.trim(), negative.trim(), size, size, steps);
+      const finalPrompt = enhance
+        ? `${prompt.trim()}, highly detailed, cinematic lighting, crisp focus, sharp composition`
+        : prompt.trim();
+      const res = await maiApi.generateImageLocal(finalPrompt, negative.trim(), size, size, steps);
       setResult(res);
       if (!res.ok) setError(res.message);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const copyLaunchCmd = async () => {
+    try {
+      await navigator.clipboard.writeText("webui-user.bat --api --listen");
+      setCopiedGuide(true);
+      setTimeout(() => setCopiedGuide(false), 1600);
+    } catch {
+      // Ignore clipboard failure
     }
   };
 
@@ -54,7 +69,7 @@ export function ImageStudioView() {
       {result?.ok && (
         <div className="banner ok">
           <CheckCircle2 size={16} />
-          <span>{result.message} — available in Files &amp; Share for Android download.</span>
+          <span>{result.message} — saved in Files &amp; Share for Android preview/download.</span>
         </div>
       )}
 
@@ -76,6 +91,14 @@ export function ImageStudioView() {
           {status?.message ??
             "Supports local Automatic1111/Forge (--api on 127.0.0.1:7860), ComfyUI (8188), and stable-diffusion.cpp (8080). Zero paid API keys."}
         </p>
+        {!status?.online && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+            <div className="mono-box" style={{ flex: 1 }}>webui-user.bat --api --listen</div>
+            <button type="button" className="btn" onClick={copyLaunchCmd}>
+              {copiedGuide ? "Copied!" : "Copy Flag"}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="panel-card">
@@ -92,6 +115,20 @@ export function ImageStudioView() {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
+        </div>
+        <div className="toggle-row">
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 12.5 }}>Auto-Enhance Prompt</div>
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Appends sharp lighting &amp; composition cues</div>
+          </div>
+          <button
+            type="button"
+            className={`switch ${enhance ? "on" : ""}`}
+            onClick={() => setEnhance((v) => !v)}
+            aria-label="Toggle prompt enhancer"
+          >
+            <span className="switch-thumb" />
+          </button>
         </div>
         <div className="field">
           <label htmlFor="img-neg">Negative Prompt</label>

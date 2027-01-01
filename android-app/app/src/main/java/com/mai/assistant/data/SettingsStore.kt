@@ -18,7 +18,7 @@ class SettingsStore(context: Context) {
         replyLength = ReplyLength.fromKey(prefs.getString("reply_length", ReplyLength.SHORT.key)),
         memoryEnabled = prefs.getBoolean("memory_enabled", true),
         webSearchEnabled = prefs.getBoolean("web_search_enabled", true),
-        voiceReplyEnabled = prefs.getBoolean("voice_reply_enabled", true),
+        voiceReplyEnabled = prefs.getBoolean("voice_reply_enabled", false),
         autoListenAfterReply = prefs.getBoolean("auto_listen_after_reply", false),
         computeMode = ComputeMode.fromKey(prefs.getString("compute_mode", ComputeMode.AUTO.key)),
         ggufUri = prefs.getString("gguf_uri", "") ?: "",

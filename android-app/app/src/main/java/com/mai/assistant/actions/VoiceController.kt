@@ -104,6 +104,11 @@ class VoiceController(
         tts?.speak(text.take(450), TextToSpeech.QUEUE_FLUSH, null, "mai-reply-${System.currentTimeMillis()}")
     }
 
+    fun stopSpeaking() {
+        tts?.stop()
+        mainHandler.post { onSpeakingChanged(false) }
+    }
+
     fun release() {
         stopListening()
         tts?.stop()

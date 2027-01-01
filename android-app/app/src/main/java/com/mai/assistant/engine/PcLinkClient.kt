@@ -365,8 +365,14 @@ object PcLinkClient {
         }
     }
 
-    suspend fun generateImage(settings: MaiSettings, prompt: String): ActionOutcome = withContext(Dispatchers.IO) {
-        if (settings.pcToken.isBlank()) return@withContext ActionOutcome(false, "Set X-MAi-Token in Brain first.")
+    suspend fun generateImageAndDownload(
+        context: Context,
+        settings: MaiSettings,
+        prompt: String,
+    ): Pair<ActionOutcome, String?> = withContext(Dispatchers.IO) {
+        if (settings.pcToken.isBlank()) {
+            return@withContext ActionOutcome(false, "Set X-MAi-Token in Brain first.") to null
+        }
         try {
             val payload = JSONObject().put("prompt", prompt).put("width", 512).put("height", 512).put("steps", 20)
             val conn = openConn("${baseUrl(settings)}/api/image/generate", "POST", settings.pcToken, timeoutMs = 180000)
@@ -374,12 +380,28 @@ object PcLinkClient {
             val body = readBody(conn)
             if (conn.responseCode in 200..299) {
                 val j = JSONObject(body)
-                ActionOutcome(j.optBoolean("ok", false), j.optString("message", "Done."))
+                val ok = j.optBoolean("ok", false)
+                val msg = j.optString("message", "Done.")
+                val fname = j.optString("filename", "")
+                val dlPath = j.optString("download_path", "")
+                if (ok && dlPath.isNotBlank() && fname.isNotBlank()) {
+                    val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "downloads")
+                    if (!dir.exists()) dir.mkdirs()
+                    val dest = File(dir, fname)
+                    val dlConn = openConn("${baseUrl(settings)}$dlPath", "GET", settings.pcToken, timeoutMs = 30000)
+                    if (dlConn.responseCode in 200..299) {
+                        dlConn.inputStream.use { input ->
+                            FileOutputStream(dest).use { out -> input.copyTo(out) }
+                        }
+                        return@withContext ActionOutcome(true, msg) to dest.absolutePath
+                    }
+                }
+                ActionOutcome(ok, msg) to null
             } else {
-                ActionOutcome(false, "Image backend error: HTTP ${conn.responseCode}")
+                ActionOutcome(false, "Image backend error: HTTP ${conn.responseCode}") to null
             }
         } catch (e: Exception) {
-            ActionOutcome(false, "Image generation error: ${e.message}")
+            ActionOutcome(false, "Image generation error: ${e.message}") to null
         }
     }
 

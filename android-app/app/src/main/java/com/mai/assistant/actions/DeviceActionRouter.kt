@@ -22,7 +22,9 @@ import com.mai.assistant.data.ActionOutcome
 import java.io.File
 
 /**
- * Safe, permission-gated Android Intent, Media, Accessibility & FileProvider executor.
+ * Play-Protect-safe Android Intent, MediaSession/AudioManager, CameraManager torch,
+ * Settings panels, AlarmClock, deep-link search, and FileProvider executor.
+ * Zero AccessibilityService, zero SMS, zero CAMERA permission.
  */
 class DeviceActionRouter(private val context: Context) {
     private var torchEnabled = false
@@ -51,12 +53,11 @@ class DeviceActionRouter(private val context: Context) {
             try {
                 context.startActivity(intent)
             } catch (_: Exception) {
-                // Fallback without forcing package if native app doesn't accept that URL pattern
                 intent.setPackage(null)
                 context.startActivity(intent)
             }
-            val prettyPlatform = platform.replaceFirstChar { it.uppercase() }
-            ActionOutcome(true, "Searching $prettyPlatform for '$cleanQuery'.")
+            val pretty = platform.replaceFirstChar { it.uppercase() }
+            ActionOutcome(true, "Searching $pretty for '$cleanQuery'.")
         } catch (e: Exception) {
             ActionOutcome(false, "Could not open search link: ${e.message}")
         }
@@ -77,7 +78,6 @@ class DeviceActionRouter(private val context: Context) {
             "notes" to "com.miui.notes",
             "settings" to "com.android.settings",
         )
-
         val pm = context.packageManager
         val directPkg = knownPackages.entries.find { q.contains(it.key) }?.value
         if (directPkg != null) {
@@ -87,10 +87,8 @@ class DeviceActionRouter(private val context: Context) {
                 return ActionOutcome(true, "Opened ${IntentParser.cleanPhrase(query)}.")
             }
         }
-
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-        val match = apps.firstOrNull { info ->
+        val match = pm.queryIntentActivities(mainIntent, 0).firstOrNull { info ->
             info.loadLabel(pm).toString().lowercase().contains(q)
         }
         return if (match != null) {
@@ -107,12 +105,16 @@ class DeviceActionRouter(private val context: Context) {
         }
     }
 
+    fun searchPhoneFiles(query: String): ActionOutcome {
+        val hits = PhoneFileSearch.search(context, query, 15)
+        return ActionOutcome(hits.isNotEmpty(), PhoneFileSearch.formatSearchReply(query, hits))
+    }
+
     fun toggleFlashlight(forceState: Boolean? = null): ActionOutcome {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         return try {
             val camId = cm.cameraIdList.firstOrNull { id ->
-                cm.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             } ?: return ActionOutcome(false, "No flashlight hardware detected.")
 
             val next = forceState ?: !torchEnabled
@@ -163,7 +165,6 @@ class DeviceActionRouter(private val context: Context) {
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
             "hotspot" -> Settings.ACTION_WIRELESS_SETTINGS
             "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
-            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         return try {
@@ -171,22 +172,6 @@ class DeviceActionRouter(private val context: Context) {
             ActionOutcome(true, "Opened $panel settings.")
         } catch (e: Exception) {
             ActionOutcome(false, "Could not open $panel settings: ${e.message}")
-        }
-    }
-
-    fun runAccessibilityAction(cmd: MobileCommand): ActionOutcome {
-        val svc = MaiAccessibilityService.instance
-            ?: return ActionOutcome(
-                false,
-                "Enable optional 'MAi Control' in Settings → Accessibility first (tap Actions → Accessibility).",
-            )
-        return when (cmd) {
-            is MobileCommand.UiNav -> svc.performNav(cmd.action)
-            is MobileCommand.UiScroll -> svc.scroll(cmd.up)
-            is MobileCommand.UiTapText -> svc.tapText(cmd.text)
-            is MobileCommand.UiTypeText -> svc.typeIntoFocused(cmd.text)
-            MobileCommand.UiReadScreen -> svc.summarizeScreen()
-            else -> ActionOutcome(false, "Unsupported UI command.")
         }
     }
 
@@ -232,12 +217,11 @@ class DeviceActionRouter(private val context: Context) {
         return ActionOutcome(
             true,
             String.format(
-                "Battery: %d%% (%s) • Storage free: %.1f / %.1f GB • Accessibility: %s",
+                "Battery: %d%% (%s) • Storage free: %.1f / %.1f GB",
                 pct,
                 if (charging) "Charging" else "Discharging",
                 freeGb,
                 totalGb,
-                if (MaiAccessibilityService.isEnabled()) "ON" else "OFF",
             ),
         )
     }

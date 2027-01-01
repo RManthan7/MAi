@@ -2,6 +2,7 @@ package com.mai.assistant.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +42,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +66,7 @@ private val QUICK_CHIPS = listOf(
     "Hii",
     "Today's weather in Mumbai",
     "open YouTube and search Techno Gamers",
-    "Torch on",
+    "Find file apk",
     "PC screenshot",
 )
 
@@ -70,8 +77,14 @@ fun ChatScreen(
     orbState: OrbState,
     pcHealth: PcHealth,
     hasGgufModel: Boolean,
+    isNativeLlamaReady: Boolean,
+    isGenerating: Boolean,
+    streamingText: String,
+    ttsEnabled: Boolean,
     webSearchEnabled: Boolean,
+    onToggleSpkMute: () -> Unit,
     onToggleWebSearch: () -> Unit,
+    onStopGenerating: () -> Unit,
     onSend: (String) -> Unit,
     onOrbClick: () -> Unit,
     onClearChat: () -> Unit,
@@ -80,10 +93,9 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
+    LaunchedEffect(messages.size, streamingText.length) {
+        val total = messages.size + (if (isGenerating) 1 else 0)
+        if (total > 0) listState.animateScrollToItem(total - 1)
     }
 
     Column(
@@ -92,7 +104,7 @@ fun ChatScreen(
             .background(MaiColors.Background)
             .imePadding(),
     ) {
-        if (messages.isEmpty()) {
+        if (messages.isEmpty() && !isGenerating) {
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -116,6 +128,8 @@ fun ChatScreen(
                     text = when {
                         pcHealth.reachable && pcHealth.ollamaOnline ->
                             "PC Link active (${pcHealth.activeModel}). Web Search is ${if (webSearchEnabled) "ON" else "OFF"}."
+                        hasGgufModel && isNativeLlamaReady ->
+                            "On-device llama.cpp READY (arm64-v8a). 100% offline chat enabled."
                         hasGgufModel ->
                             "External .gguf ready. Live Web Search is ${if (webSearchEnabled) "ON" else "OFF"}."
                         else ->
@@ -195,10 +209,11 @@ fun ChatScreen(
                                                     .border(1.dp, MaiColors.Cyan.copy(alpha = 0.35f), CircleShape)
                                                     .bounceClick {
                                                         runCatching {
-                                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(src.url)).apply {
-                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                            }
-                                                            context.startActivity(intent)
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse(src.url)).apply {
+                                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                }
+                                                            )
                                                         }
                                                     }
                                                     .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -227,10 +242,44 @@ fun ChatScreen(
                         )
                     }
                 }
+
+                // Live streaming token bubble + inline Stop indicator
+                if (isGenerating) {
+                    item(key = "streaming-bubble") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.Start,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 320.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaiColors.Card)
+                                    .border(1.dp, MaiColors.Cyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = streamingText.ifEmpty { "Thinking locally…" },
+                                    color = if (streamingText.isEmpty()) MaiColors.TextMuted else MaiColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                )
+                            }
+                            Text(
+                                text = "MAi • streaming",
+                                color = MaiColors.Cyan,
+                                fontSize = 10.sp,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Sticky bottom composer bar with imePadding + quick Web Search toggle pill
+        // Sticky bottom composer bar: 1-tap SPK Mute/Unmute + Input + Globe Toggle + Stop/Send
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -240,7 +289,62 @@ fun ChatScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MaiOrb(state = orbState, size = 38.dp, label = "MIC", onClick = onOrbClick)
+            // 1-Tap SPK Mute / Unmute Toggle (cyan when ON, slashed muted gray when OFF)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (ttsEnabled) MaiColors.CyanSoft else MaiColors.Card)
+                    .border(1.dp, if (ttsEnabled) MaiColors.Cyan else MaiColors.Border, CircleShape)
+                    .bounceClick(onClick = onToggleSpkMute),
+                contentAlignment = Alignment.Center,
+            ) {
+                val tint = if (ttsEnabled) MaiColors.Cyan else MaiColors.TextMuted
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val speaker = Path().apply {
+                        moveTo(w * 0.14f, h * 0.36f)
+                        lineTo(w * 0.34f, h * 0.36f)
+                        lineTo(w * 0.56f, h * 0.18f)
+                        lineTo(w * 0.56f, h * 0.82f)
+                        lineTo(w * 0.34f, h * 0.64f)
+                        lineTo(w * 0.14f, h * 0.64f)
+                        close()
+                    }
+                    drawPath(speaker, color = tint)
+                    if (ttsEnabled) {
+                        drawArc(
+                            color = tint,
+                            startAngle = -50f,
+                            sweepAngle = 100f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.52f, h * 0.28f),
+                            size = Size(w * 0.26f, h * 0.44f),
+                            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                        drawArc(
+                            color = tint,
+                            startAngle = -50f,
+                            sweepAngle = 100f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.54f, h * 0.14f),
+                            size = Size(w * 0.40f, h * 0.72f),
+                            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    } else {
+                        // Slashed mute line
+                        drawLine(
+                            color = MaiColors.Danger,
+                            start = Offset(w * 0.12f, h * 0.12f),
+                            end = Offset(w * 0.88f, h * 0.88f),
+                            strokeWidth = 1.8.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -268,6 +372,7 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+
             // Quick Globe Toggle (Web Search ON/OFF)
             Box(
                 modifier = Modifier
@@ -279,25 +384,44 @@ fun ChatScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 val tint = if (webSearchEnabled) MaiColors.Cyan else MaiColors.TextMuted
-                androidx.compose.foundation.Canvas(modifier = Modifier.size(18.dp)) {
+                Canvas(modifier = Modifier.size(18.dp)) {
                     val r = size.minDimension / 2f - 1.dp.toPx()
-                    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4.dp.toPx())
+                    val stroke = Stroke(width = 1.4.dp.toPx())
                     drawCircle(color = tint, radius = r, style = stroke)
                     drawLine(
                         color = tint,
-                        start = androidx.compose.ui.geometry.Offset(center.x - r, center.y),
-                        end = androidx.compose.ui.geometry.Offset(center.x + r, center.y),
+                        start = Offset(center.x - r, center.y),
+                        end = Offset(center.x + r, center.y),
                         strokeWidth = 1.2.dp.toPx(),
                     )
                     drawOval(
                         color = tint,
-                        topLeft = androidx.compose.ui.geometry.Offset(center.x - r * 0.48f, center.y - r),
-                        size = androidx.compose.ui.geometry.Size(r * 0.96f, r * 2f),
+                        topLeft = Offset(center.x - r * 0.48f, center.y - r),
+                        size = Size(r * 0.96f, r * 2f),
                         style = stroke,
                     )
                 }
             }
-            if (messages.isNotEmpty() && input.isEmpty()) {
+
+            // Stop Generating button when streaming, Clear when idle+empty, Send otherwise
+            if (isGenerating) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(MaiColors.Danger.copy(alpha = 0.2f))
+                        .border(1.dp, MaiColors.Danger, CircleShape)
+                        .bounceClick(onClick = onStopGenerating),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Stop generating",
+                        tint = MaiColors.Danger,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else if (messages.isNotEmpty() && input.isEmpty()) {
                 IconButton(onClick = onClearChat, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = "Clear chat", tint = MaiColors.TextMuted)
                 }

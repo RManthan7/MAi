@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val hasLlamaCppSource = file("src/main/cpp/llama.cpp/CMakeLists.txt").exists()
+
 android {
     namespace = "com.mai.assistant"
     compileSdk = 35
@@ -12,12 +14,38 @@ android {
         applicationId = "com.mai.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        if (hasLlamaCppSource) {
+            ndk {
+                // Optimized arm64-v8a binary for Redmi 12 5G (Snapdragon 4 Gen 2)
+                abiFilters += listOf("arm64-v8a")
+            }
+            externalNativeBuild {
+                cmake {
+                    cppFlags += listOf("-O3", "-std=c++17")
+                    arguments += listOf(
+                        "-DANDROID_STL=c++_shared",
+                        "-DCMAKE_BUILD_TYPE=Release"
+                    )
+                }
+            }
+        }
+    }
+
+    if (hasLlamaCppSource) {
+        ndkVersion = "27.0.12077973"
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 
