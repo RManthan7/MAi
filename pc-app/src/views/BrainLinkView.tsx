@@ -233,7 +233,7 @@ export function BrainLinkView({
             value={draft.active_model}
             onChange={(e) => setDraft({ ...draft, active_model: e.target.value })}
           >
-            <option value="">Auto-select lightest model (qwen2.5:1.5b / llama3.2:1b)</option>
+            <option value="">Auto-select smart model (qwen2.5:3b → 1.5b → llama3.2:1b)</option>
             {(status?.models ?? []).map((m) => (
               <option key={m.name} value={m.name}>
                 {m.name} ({(m.size_bytes / (1024 * 1024 * 1024)).toFixed(2)} GB)
@@ -241,7 +241,44 @@ export function BrainLinkView({
             ))}
           </select>
         </div>
-        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <div
+          style={{
+            marginTop: 8,
+            padding: "10px 12px",
+            borderRadius: 10,
+            border: "1px solid var(--border)",
+            background: "var(--bg)",
+            fontSize: 12,
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          <div style={{ fontWeight: 600, color: "var(--cyan)" }}>
+            Recommended for Intel Core i3-2130 / 8GB RAM:
+          </div>
+          <div style={{ color: "var(--text-muted)" }}>
+            • <strong>Smart (Recommended):</strong>{" "}
+            <code className="inline">ollama pull qwen2.5:3b</code> (~1.9 GB — stronger Hinglish &amp; reasoning)
+          </div>
+          <div style={{ color: "var(--text-muted)" }}>
+            • <strong>Fast Lightweight Fallback:</strong>{" "}
+            <code className="inline">ollama pull qwen2.5:1.5b</code> (~1.0 GB) or{" "}
+            <code className="inline">ollama pull llama3.2:1b</code> (~0.8 GB)
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 2 }}>
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ padding: "4px 10px", fontSize: 11.5 }}
+              onClick={() => navigator.clipboard?.writeText("ollama pull qwen2.5:3b")}
+            >
+              <Copy size={12} />
+              Copy qwen2.5:3b cmd
+            </button>
+          </div>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 10 }}>
           <button type="button" className="btn primary" onClick={save}>
             <Save size={15} />
             Save Brain Settings

@@ -24,11 +24,11 @@ object PromptBuilder {
 
         val langBlock = when (settings.language) {
             AppLanguage.HINGLISH ->
-                "Reply in natural Hinglish (Hindi in English script mixed with English)."
+                "STRICT: Reply ONLY in natural Roman-script Hinglish (Hindi in English letters mixed with English terms, e.g., 'Excel me IF formula condition check karta hai'). Never reply in pure English for normal Q&A."
             AppLanguage.HINDI ->
-                "Reply in clear Hindi (Devanagari script)."
+                "STRICT: Reply ONLY in clear Hindi (Devanagari script); keep code/formulas in English."
             AppLanguage.ENGLISH ->
-                "Reply in clear, natural English."
+                "STRICT: Reply ONLY in clear, natural English."
         }
 
         val lenBlock = when (settings.replyLength) {
@@ -39,8 +39,8 @@ object PromptBuilder {
 
         val sb = StringBuilder()
         sb.append(personaBlock).append('\n')
-        sb.append("You run offline. Answer only the latest user question directly and do NOT repeat previous answers. Never output fake image URLs or markdown image links.\n")
-        sb.append("Language: ").append(langBlock).append('\n')
+        sb.append("Stay strictly in persona (${settings.persona.label}). Run offline. Answer only the latest user question directly and do NOT repeat previous answers. Never output fake image URLs or markdown image links.\n")
+        sb.append(langBlock).append('\n')
         sb.append("Style: ").append(lenBlock)
 
         val custom = settings.customSystemPrompt.trim()
@@ -73,8 +73,8 @@ object PromptBuilder {
     }
 
     /**
-     * Builds a proper multi-turn prompt so small models like Qwen2.5-1.5B-Instruct never confuse
-     * previous assistant replies with the current user turn or loop old responses.
+     * Builds a proper multi-turn prompt so small models like Qwen2.5-1.5B/3B-Instruct never confuse
+     * previous assistant replies or system/error alerts with the current user turn.
      */
     fun formatChatPrompt(
         modelNameOrPath: String,
@@ -90,7 +90,8 @@ object PromptBuilder {
         val filteredHistory = history
             .filter {
                 (it.role == "user" || it.role == "assistant") &&
-                    it.source !in setOf("status", "stopped", "image-studio") &&
+                    it.source !in setOf("status", "stopped", "image-studio", "action") &&
+                    !it.content.contains("Image Studio engine connect nahi hai") &&
                     it.content.isNotBlank()
             }
             .takeLast(maxHistoryMessages)

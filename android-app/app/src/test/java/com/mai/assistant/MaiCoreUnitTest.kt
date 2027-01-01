@@ -84,14 +84,17 @@ class MaiCoreUnitTest {
         val sys = PromptBuilder.buildSystemPrompt(settings, notes, compactForSmallModel = true)
         assertFalse(sys.contains("should be trimmed for 1.5B"))
         assertTrue(sys.contains("do NOT repeat"))
+        assertTrue(sys.contains("STRICT: Reply ONLY in natural Roman-script Hinglish"))
+        assertTrue(com.mai.assistant.engine.ModelDownloader.RECOMMENDED_MODELS.any { it.fileName == "qwen2.5-3b-instruct-q4_k_m.gguf" })
 
         val history = listOf(
             ChatEntry("1", "user", "Excel me IF formula kya hai?", "local"),
             ChatEntry("2", "assistant", "IF condition check karta hai.", "qwen2.5"),
             ChatEntry("3", "assistant", "No model loaded.", "status"),
+            ChatEntry("4", "assistant", "Image generation ke liye PC ka Image Studio engine connect nahi hai.", "local"),
         )
         val prompt = PromptBuilder.formatChatPrompt(
-            "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            "qwen2.5-3b-instruct-q4_k_m.gguf",
             sys,
             history,
             "uska ek formula he if ke formule batao",
@@ -100,6 +103,7 @@ class MaiCoreUnitTest {
         assertTrue(prompt.contains("<|im_start|>user\nExcel me IF formula kya hai?<|im_end|>\n"))
         assertTrue(prompt.contains("<|im_start|>assistant\nIF condition check karta hai.<|im_end|>\n"))
         assertFalse(prompt.contains("No model loaded."))
+        assertFalse(prompt.contains("Image Studio engine connect nahi hai"))
         assertFalse(prompt.contains("Recent context:"))
         assertTrue(prompt.endsWith("<|im_start|>user\nuska ek formula he if ke formule batao<|im_end|>\n<|im_start|>assistant\n"))
 

@@ -23,10 +23,22 @@ pub fn build_system_prompt(
         Persona::Teacher => "You are MAi, a patient teacher who explains clearly step-by-step.",
     };
 
+    let persona_label = match persona {
+        Persona::FriendlyGirl => "Friendly Girl (Best Friend)",
+        Persona::Jarvis => "JARVIS (Smart & Crisp)",
+        Persona::Friday => "FRIDAY (Tactical & Witty)",
+        Persona::Professional => "Professional Assistant",
+        Persona::Teacher => "Teacher / Mentor",
+    };
+
     let lang_block = match language {
-        Language::Hinglish => "Reply in natural Hinglish (Hindi in English script mixed with English).",
-        Language::Hindi => "Reply in clear Hindi (Devanagari script).",
-        Language::English => "Reply in clear, natural English.",
+        Language::Hinglish => {
+            "STRICT: Reply ONLY in natural Roman-script Hinglish (Hindi in English letters mixed with English terms, e.g., 'Excel me IF formula condition check karta hai'). Never reply in pure English for normal Q&A."
+        }
+        Language::Hindi => {
+            "STRICT: Reply ONLY in clear Hindi (Devanagari script); keep code/formulas in English."
+        }
+        Language::English => "STRICT: Reply ONLY in clear, natural English.",
     };
 
     let length_block = match reply_length {
@@ -37,8 +49,8 @@ pub fn build_system_prompt(
 
     let mut prompt = format!(
         "{persona_block}\n\
-         You run offline. Answer only the latest user question directly and do NOT repeat previous answers. Never output fake image URLs or markdown image links.\n\
-         Language: {lang_block}\n\
+         Stay strictly in persona ({persona_label}). Run offline. Answer only the latest user question directly and do NOT repeat previous answers. Never output fake image URLs or markdown image links.\n\
+         {lang_block}\n\
          Style: {length_block}"
     );
 

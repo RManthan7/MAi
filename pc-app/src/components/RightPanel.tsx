@@ -56,7 +56,7 @@ export function RightPanel({ status, tauriAvailable }: RightPanelProps) {
         <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
           {status?.ollama_online
             ? `${status.models.length} local model(s) detected`
-            : "Start Ollama on 127.0.0.1:11434 and pull qwen2.5:1.5b"}
+            : "Start Ollama on 127.0.0.1:11434 & pull qwen2.5:3b (or 1.5b)"}
         </div>
       </div>
 

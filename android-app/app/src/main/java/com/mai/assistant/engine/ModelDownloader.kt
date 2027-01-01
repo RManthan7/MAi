@@ -24,12 +24,20 @@ object ModelDownloader {
 
     val RECOMMENDED_MODELS: List<RecommendedModel> = listOf(
         RecommendedModel(
+            id = "qwen2.5-3b-q4",
+            label = "Qwen2.5-3B-Instruct (Smarter)",
+            fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",
+            approxSize = "~1.9 GB",
+            url = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+            description = "Smarter reasoning & stronger Hinglish quality (needs ~3.5 GB free RAM)",
+        ),
+        RecommendedModel(
             id = "qwen2.5-1.5b-q4",
-            label = "Qwen2.5-1.5B-Instruct (Recommended)",
+            label = "Qwen2.5-1.5B-Instruct (Fast & Balanced)",
             fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
             approxSize = "~1.0 GB",
             url = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-            description = "Best balance for Redmi 12 5G (fast, great Hinglish/English)",
+            description = "Best speed balance for Redmi 12 5G (fast, great Hinglish/English)",
         ),
         RecommendedModel(
             id = "llama-3.2-1b-q4",

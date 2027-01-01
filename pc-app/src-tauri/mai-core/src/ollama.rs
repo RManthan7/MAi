@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub const PREFERRED_MODELS: &[&str] = &["qwen2.5:1.5b", "llama3.2:1b", "qwen2.5:3b"];
+pub const PREFERRED_MODELS: &[&str] = &["qwen2.5:3b", "qwen2.5:1.5b", "llama3.2:1b"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OllamaModel {

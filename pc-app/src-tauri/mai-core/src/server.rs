@@ -416,7 +416,7 @@ async fn chat_handler(
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({
-                    "error": format!("Local Ollama is not running: {err}. Start Ollama and pull a lightweight model like qwen2.5:1.5b or llama3.2:1b.")
+                    "error": format!("Local Ollama is not running: {err}. Start Ollama and pull qwen2.5:3b (smart) or qwen2.5:1.5b / llama3.2:1b (lightweight).")
                 })),
             )
                 .into_response();
@@ -440,7 +440,7 @@ async fn chat_handler(
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
-                "error": "No Ollama models installed yet. Run: ollama pull qwen2.5:1.5b"
+                "error": "No Ollama models installed yet. Run: ollama pull qwen2.5:3b (or qwen2.5:1.5b for faster CPU replies)"
             })),
         )
             .into_response();
@@ -477,7 +477,11 @@ async fn chat_handler(
     let filtered_hist: Vec<ChatTurn> = payload
         .history
         .into_iter()
-        .filter(|h| (h.role == "user" || h.role == "assistant") && !h.content.trim().is_empty())
+        .filter(|h| {
+            (h.role == "user" || h.role == "assistant")
+                && !h.content.trim().is_empty()
+                && !h.content.contains("Image Studio engine connect nahi hai")
+        })
         .collect();
     let start = filtered_hist.len().saturating_sub(4);
     turns.extend(filtered_hist.into_iter().skip(start));
@@ -1105,6 +1109,8 @@ mod tests {
         let prompt = build_system_prompt(Persona::Jarvis, "", Language::Hinglish, ReplyLength::Short, &notes);
         assert!(prompt.contains("do NOT repeat"));
         assert!(prompt.contains("Never output fake image URLs"));
+        assert!(prompt.contains("STRICT: Reply ONLY in natural Roman-script Hinglish"));
         assert!(!prompt.contains("SHOULD_NOT_APPEAR"));
+        assert_eq!(crate::ollama::PREFERRED_MODELS[0], "qwen2.5:3b");
     }
 }

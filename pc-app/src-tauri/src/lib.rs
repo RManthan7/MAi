@@ -439,7 +439,7 @@ async fn send_chat_stream(
                 });
             }
             return Err(format!(
-                "Ollama is offline ({e}). Start Ollama locally and pull qwen2.5:1.5b or llama3.2:1b."
+                "Ollama is offline ({e}). Start Ollama locally and pull qwen2.5:3b (recommended) or qwen2.5:1.5b / llama3.2:1b."
             ));
         }
     };
@@ -456,7 +456,7 @@ async fn send_chat_stream(
                 sources: wl.sources,
             });
         }
-        return Err("No Ollama models installed. Run: ollama pull qwen2.5:1.5b".to_string());
+        return Err("No Ollama models installed. Run: ollama pull qwen2.5:3b (or qwen2.5:1.5b for faster CPU replies)".to_string());
     }
 
     let recalled = if cfg.memory_enabled {
@@ -497,6 +497,7 @@ async fn send_chat_stream(
         .filter(|m| {
             (m.role == "user" || m.role == "assistant")
                 && !matches!(m.source.as_str(), "status" | "stopped" | "image-studio" | "action")
+                && !m.content.contains("Image Studio engine connect nahi hai")
                 && !m.content.trim().is_empty()
         })
         .collect();
